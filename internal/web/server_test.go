@@ -822,4 +822,21 @@ func TestReviewPersonRendersPhotosFacesAndActions(t *testing.T) {
 	if assignmentIndex < 0 || articleEnd < 0 || assignmentIndex > articleEnd {
 		t.Fatalf("person-assignment is outside the first photo article")
 	}
+	if _, err := database.ExecContext(ctx, `UPDATE people SET dont_track = 1 WHERE id = 'person-1'`); err != nil {
+		t.Fatal(err)
+	}
+	notTrackedRequest := httptest.NewRequest(http.MethodGet, "/review/photos?path_id=path-1", nil)
+	notTrackedRequest.AddCookie(&http.Cookie{Name: "session", Value: token})
+	notTrackedResponse := httptest.NewRecorder()
+	server.Handler().ServeHTTP(notTrackedResponse, notTrackedRequest)
+	if notTrackedResponse.Code != http.StatusOK {
+		t.Fatalf("not-tracked photo review status = %d, body=%s", notTrackedResponse.Code, notTrackedResponse.Body.String())
+	}
+	notTrackedBody := notTrackedResponse.Body.String()
+	if !strings.Contains(notTrackedBody, `<strong>Not Tracked</strong>`) || !strings.Contains(notTrackedBody, `not-tracked-group`) {
+		t.Fatalf("not-tracked face was not rendered in its card: %s", notTrackedBody)
+	}
+	if strings.Contains(notTrackedBody, `data-face-id="face-1" data-face-state=`) {
+		t.Fatalf("not-tracked face was still rendered as a normal face card: %s", notTrackedBody)
+	}
 }

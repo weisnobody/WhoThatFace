@@ -749,6 +749,7 @@ type photoDetailFace struct {
 	Index                    int
 	Left, Top, Right, Bottom float64
 	State, PersonID, Person  string
+	DontTrack                int
 	Reference                bool
 	Similarity, Margin       float64
 	Quality, Detection       float64
@@ -811,6 +812,10 @@ func photoFaceAssigned(face photoDetailFace) bool {
 	return face.State == string(review.AssignedUser) || face.State == string(review.AssignedSystem)
 }
 
+func photoFaceNotTracked(face photoDetailFace) bool {
+	return face.PersonID != "" && face.DontTrack != 0
+}
+
 func photoDetailPeopleSummary(faces []photoDetailFace) string {
 	seen := map[string]bool{}
 	var parts []string
@@ -865,6 +870,7 @@ func (s *Server) reviewPhotoDetail(w http.ResponseWriter, r *http.Request, pathI
 		SELECT f.id, f.face_index, f.box_left, f.box_top, f.box_right, f.box_bottom,
 		       COALESCE(ca.state, 'unassigned'), COALESCE(ca.person_id, ''),
 		       COALESCE(NULLIF(p.name, ''), substr(ca.person_id, -8), ''),
+		       COALESCE(p.dont_track, 0),
 		       COALESCE(rc.similarity, 0), COALESCE(rc.margin, 0),
 		       COALESCE(f.quality, 0), COALESCE(f.detection_confidence, 0),
 		       COALESCE((SELECT MAX(cfr.reference) FROM current_face_references cfr WHERE cfr.face_id = f.id), 0),
@@ -890,7 +896,7 @@ func (s *Server) reviewPhotoDetail(w http.ResponseWriter, r *http.Request, pathI
 	var faces []photoDetailFace
 	for rows.Next() {
 		var value photoDetailFace
-		if err := rows.Scan(&value.ID, &value.Index, &value.Left, &value.Top, &value.Right, &value.Bottom, &value.State, &value.PersonID, &value.Person, &value.Similarity, &value.Margin, &value.Quality, &value.Detection, &value.Reference, &value.Disposition, &value.ClusterID, &value.ClusterKey, &value.ClusterConsistency, &value.ClusterConnectivity, &value.ClusterPersonID, &value.ClusterPerson); err != nil {
+		if err := rows.Scan(&value.ID, &value.Index, &value.Left, &value.Top, &value.Right, &value.Bottom, &value.State, &value.PersonID, &value.Person, &value.DontTrack, &value.Similarity, &value.Margin, &value.Quality, &value.Detection, &value.Reference, &value.Disposition, &value.ClusterID, &value.ClusterKey, &value.ClusterConsistency, &value.ClusterConnectivity, &value.ClusterPersonID, &value.ClusterPerson); err != nil {
 			return
 		}
 		value.PossibleCandidates, err = s.currentPossibleCandidates(r.Context(), value.ID)
@@ -958,6 +964,9 @@ func (s *Server) reviewPhotoDetail(w http.ResponseWriter, r *http.Request, pathI
 	}
 	peopleRows.Close()
 	for _, value := range faces {
+		if photoFaceNotTracked(value) {
+			continue
+		}
 		if photoFaceAssigned(value) {
 			continue
 		}
@@ -1010,6 +1019,9 @@ func (s *Server) reviewPhotoDetail(w http.ResponseWriter, r *http.Request, pathI
 	}
 	assignedFaces := make([]photoDetailFace, 0, photoAssignedFaceCount(faces))
 	for _, value := range faces {
+		if photoFaceNotTracked(value) {
+			continue
+		}
 		if photoFaceAssigned(value) {
 			assignedFaces = append(assignedFaces, value)
 		}
@@ -1017,6 +1029,26 @@ func (s *Server) reviewPhotoDetail(w http.ResponseWriter, r *http.Request, pathI
 	if len(assignedFaces) > 0 {
 		body.WriteString(`<article class="card photo-face assigned-group"><div class="photo-face-heading"><strong>Assigned faces</strong></div>`)
 		for _, value := range assignedFaces {
+			body.WriteString(`<div class="assigned-face-line" data-face-state="` + template.HTMLEscapeString(value.State) + `" data-face-person-id="` + template.HTMLEscapeString(value.PersonID) + `"><strong>Face ` + fmt.Sprint(value.Index+1) + `:</strong> `)
+			if value.PersonID != "" && value.Person != "" {
+				body.WriteString(`<img loading="lazy" class="assigned-face-person-image" alt="" src="/api/people/` + template.HTMLEscapeString(value.PersonID) + `/representative"> `)
+				body.WriteString(`<a href="/review/people/` + template.HTMLEscapeString(value.PersonID) + `">` + template.HTMLEscapeString(value.Person) + `</a>`)
+			} else {
+				body.WriteString(template.HTMLEscapeString(value.Person))
+			}
+			body.WriteString(` [` + template.HTMLEscapeString(shortAssignment(value.State)) + `]</div>`)
+		}
+		body.WriteString(`</article>`)
+	}
+	notTrackedFaces := make([]photoDetailFace, 0)
+	for _, value := range faces {
+		if photoFaceNotTracked(value) {
+			notTrackedFaces = append(notTrackedFaces, value)
+		}
+	}
+	if len(notTrackedFaces) > 0 {
+		body.WriteString(`<article class="card photo-face assigned-group not-tracked-group"><div class="photo-face-heading"><strong>Not Tracked</strong></div>`)
+		for _, value := range notTrackedFaces {
 			body.WriteString(`<div class="assigned-face-line" data-face-state="` + template.HTMLEscapeString(value.State) + `" data-face-person-id="` + template.HTMLEscapeString(value.PersonID) + `"><strong>Face ` + fmt.Sprint(value.Index+1) + `:</strong> `)
 			if value.PersonID != "" && value.Person != "" {
 				body.WriteString(`<img loading="lazy" class="assigned-face-person-image" alt="" src="/api/people/` + template.HTMLEscapeString(value.PersonID) + `/representative"> `)
@@ -1038,7 +1070,7 @@ func (s *Server) reviewPhotoDetail(w http.ResponseWriter, r *http.Request, pathI
 	pageStyle := template.CSS(`#photo-page{max-width:100%}.photo-header{display:block;position:sticky;top:0;z-index:10;background:#fff;padding:4px 0}.photo-header h1{margin:.15rem 0;overflow-wrap:anywhere}.photo-summary-table{display:flex;flex-wrap:wrap;gap:12px;margin:10px 0 0}.photo-summary-table>div{min-width:7rem}.photo-summary-table dt{font-size:.8em;color:#555}.photo-summary-table dd{margin:2px 0 0;font-weight:600}.photo-summary-table a{font-weight:600}.photo-path-summary{margin:.5rem 0}.photo-size-controls{display:flex;align-items:center;gap:.75rem;max-width:840px}.photo-size-controls button{margin-left:auto}.photo-detail{position:relative;display:inline-block;max-width:100%}.photo-detail>img{display:block;width:auto;max-width:min(420px,90vw);max-height:70vh}.photo-detail.photo-size-0-25>img{max-width:min(105px,90vw);max-height:17.5vh}.photo-detail.photo-size-0-5>img{max-width:min(210px,90vw);max-height:35vh}.photo-detail.photo-size-1>img{max-width:min(420px,90vw);max-height:70vh}.photo-detail.photo-size-1-5>img{max-width:min(630px,90vw);max-height:90vh}.photo-detail.photo-size-2>img{max-width:min(840px,100vw);max-height:100vh}.photo-boxes{position:absolute;inset:0}.photo-box{position:absolute;border:2px solid #f00;background:rgba(204,0,0,.15);pointer-events:none}.photo-face-number{position:absolute;transform:translateX:.15rem);color:#900;font-size:.8rem;line-height:1;pointer-events:none}.photo-face-grid{display:flex;flex-wrap:wrap;gap:18px;margin-top:18px}.photo-face{width:min(420px,45vw);border:2px solid #c62828;padding:10px}.photo-face.provisional{border-color:#d6a800}.photo-face.needs-attention{border-color:#c62828}.photo-face-heading{font-size:1rem;line-height:1.35}.photo-face .candidate-list,.photo-face .person-candidates{font-size:.9em;line-height:1.35;margin-top:6px}.photo-cluster{margin:.5rem 0}.photo-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}.photo-actions select{max-width:100%}.photo-actions .person-select-filter{min-width:10rem}.photo-size{border:0;padding:0;margin:.5rem 0;display:flex;gap:.35rem;align-items:center}.assigned-group{border-color:#0a2}.assigned-face-line{padding:.35rem 0;border-top:1px solid #ddd}.assigned-face-line:first-of-type{border-top:0}@media(max-width:600px){.photo-face{width:100%}}`)
 	pageStyle = template.CSS(string(pageStyle) + `.photo-size-controls{gap:.35rem}.photo-size-controls button{margin-left:.25rem}.photo-face-number{transform:translateX(.35rem);color:#f00;font-weight:700}.assigned-face-line{display:flex;align-items:center;gap:.35rem}.assigned-face-person-image{max-height:32px;width:auto;border-radius:4px;vertical-align:middle}`)
 	pageStyle = template.CSS(string(pageStyle) + `.photo-bulk-actions{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin-top:18px}`)
-	pageStyle = template.CSS(string(pageStyle) + `.photo-box{border-color:#D0021B;background:rgba(208,2,27,.15)}.photo-box.reference{border-color:#50E3C2;background:rgba(80,227,194,.15)}.photo-box.assigned{border-color:#7ED321;background:rgba(126,211,33,.15)}.photo-box.provisional{border-color:#F8E71C;background:rgba(248,231,28,.15)}.photo-face{border-color:#D0021B}.photo-face.provisional{border-color:#F8E71C}.photo-face.needs-attention{border-color:#D0021B}.assigned-group{border-color:#7ED321}`)
+	pageStyle = template.CSS(string(pageStyle) + `.photo-box{border-color:#D0021B;background:rgba(208,2,27,.15)}.photo-box.reference{border-color:#50E3C2;background:rgba(80,227,194,.15)}.photo-box.assigned{border-color:#7ED321;background:rgba(126,211,33,.15)}.photo-box.provisional{border-color:#F8E71C;background:rgba(248,231,28,.15)}.photo-face{border-color:#D0021B}.photo-face.provisional{border-color:#F8E71C}.photo-face.needs-attention{border-color:#D0021B}.assigned-group{border-color:#7ED321}.not-tracked-group{border-color:#888}`)
 	s.render(w, map[string]any{"Title": relative, "Account": account, "Breadcrumb": template.HTML(`<a href="/review/photos">Photos</a>`), "Body": template.HTML(body.String()), "PageStyle": pageStyle})
 }
 
@@ -1123,12 +1155,12 @@ func (s *Server) reviewPeople(w http.ResponseWriter, r *http.Request) {
 	}
 	peopleQuery := `SELECT p.id, COALESCE(NULLIF(p.name, ''), substr(p.id, -8)),
 		CASE WHEN p.name IS NOT NULL AND trim(p.name) <> '' THEN 1 ELSE 0 END, p.dont_track,
-		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL THEN ca.face_id END),
-		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND ca.state = 'assigned-user' THEN ca.face_id END),
-		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND ca.state = 'assigned-system' THEN ca.face_id END),
-		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND ca.state = 'provisional' THEN ca.face_id END),
-		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND cfr.reference = 1 THEN ca.face_id END),
-		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND rr.is_current = 1 THEN ca.face_id END),
+		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND p.dont_track = 0 THEN ca.face_id END),
+		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND p.dont_track = 0 AND ca.state = 'assigned-user' THEN ca.face_id END),
+		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND p.dont_track = 0 AND ca.state = 'assigned-system' THEN ca.face_id END),
+		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND p.dont_track = 0 AND ca.state = 'provisional' THEN ca.face_id END),
+		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND p.dont_track = 0 AND cfr.reference = 1 THEN ca.face_id END),
+		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND p.dont_track = 0 AND rr.is_current = 1 THEN ca.face_id END),
 		` + clusterCount + `,
 		` + possibleCount + `
 		FROM people p
@@ -1230,6 +1262,10 @@ func (s *Server) reviewPeople(w http.ResponseWriter, r *http.Request) {
 			if person.Faces != 0 || person.Named == 0 {
 				continue
 			}
+		}
+		if view == "dont-track" {
+			filtered = append(filtered, person)
+			continue
 		}
 		if view != "no-faces" {
 			if view != "dont-track" && !includeDontTrack && person.DontTrack != 0 {

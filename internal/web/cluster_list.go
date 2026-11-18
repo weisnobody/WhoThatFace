@@ -58,6 +58,7 @@ func (s *Server) reviewClusters(w http.ResponseWriter, r *http.Request) {
 		JOIN photo_assets pa ON pa.id = a.asset_id
 		JOIN photo_paths pp ON pp.asset_id = pa.id
 		WHERE pp.missing_at IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM current_face_assignments dtca JOIN people dtp ON dtp.id = dtca.person_id WHERE dtca.face_id = cm.face_id AND dtp.dont_track = 1)
 		  AND NOT EXISTS (SELECT 1 FROM current_face_dispositions fd WHERE fd.face_id = cm.face_id AND fd.disposition = 'false-detection')`
 	var args []any
 	if allowed != nil {
@@ -264,7 +265,7 @@ func (s *Server) clusterListPeople(r *http.Request, clusterID string, allowed []
 	query := `SELECT ca.person_id, COALESCE(NULLIF(p.name, ''), substr(ca.person_id, -8), ca.person_id), CASE WHEN p.name IS NOT NULL AND trim(p.name) <> '' THEN 1 ELSE 0 END, COUNT(*)
 		FROM cluster_memberships cm JOIN current_face_assignments ca ON ca.face_id = cm.face_id
 		JOIN people p ON p.id = ca.person_id JOIN faces f ON f.id = cm.face_id JOIN analyses a ON a.id = f.analysis_id JOIN photo_assets pa ON pa.id = a.asset_id JOIN photo_paths pp ON pp.asset_id = pa.id
-		WHERE cm.cluster_id = ? AND ca.state IN ('assigned-user', 'assigned-system') AND pp.missing_at IS NULL`
+		WHERE cm.cluster_id = ? AND ca.state IN ('assigned-user', 'assigned-system') AND pp.missing_at IS NULL AND p.dont_track = 0`
 	args := []any{clusterID}
 	if allowed != nil {
 		query += ` AND pp.collection_id IN (` + placeholders(len(allowed)) + `)`

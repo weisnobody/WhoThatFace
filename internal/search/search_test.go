@@ -152,4 +152,11 @@ func TestReviewPhotosSupportsFaceAndPersonFilters(t *testing.T) {
 	if err != nil || len(result) != 1 {
 		t.Fatalf("explicit dont-track filter = %+v, error=%v", result, err)
 	}
+	if _, err := database.Exec(`UPDATE people SET dont_track = 1 WHERE id = 'person'`); err != nil {
+		t.Fatal(err)
+	}
+	result, err = store.ReviewPhotos(context.Background(), ReviewPhotoOptions{FaceMode: "with"})
+	if err != nil || len(result) != 0 {
+		t.Fatalf("person don't-track face was included in the photo list = %+v, error=%v", result, err)
+	}
 }
