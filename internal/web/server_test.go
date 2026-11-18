@@ -38,6 +38,19 @@ func TestPossibleFaceForPersonOnlyIncludesActionableAssignments(t *testing.T) {
 	}
 }
 
+func TestDisplayTimestampRemovesFractionalSeconds(t *testing.T) {
+	for input, want := range map[string]string{
+		"2026-11-17T12:34:56.123456Z":      "2026-11-17T12:34:56Z",
+		"2026-11-17T12:34:56.123456-08:00": "2026-11-17T12:34:56-08:00",
+		"2026-11-17T12:34:56Z":             "2026-11-17T12:34:56Z",
+		"":                                 "",
+	} {
+		if got := displayTimestamp(input); got != want {
+			t.Fatalf("displayTimestamp(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
 func TestCandidateRenderersFormatAssignedPerson(t *testing.T) {
 	recognition := renderRecognitionCandidates([]recognitionCandidateView{
 		{PersonID: "person-1", Name: "One", Similarity: 0.91},
