@@ -476,31 +476,37 @@ func exportCommand(ctx context.Context, application *app.App, args []string, jso
 }
 
 type peopleExportFace struct {
-	FaceID      string   `json:"face_id,omitempty"`
-	FaceNumber  *int     `json:"face_number"`
-	PersonID    string   `json:"person_id,omitempty"`
-	PersonName  string   `json:"person_name"`
-	Assignment  string   `json:"assignment_type"`
-	Confidence  *float64 `json:"confidence,omitempty"`
-	Margin      *float64 `json:"margin,omitempty"`
-	Consistency *float64 `json:"consistency,omitempty"`
-	ClusterInfo string   `json:"cluster_info,omitempty"`
-	ClusterID   string   `json:"cluster_id,omitempty"`
+	FaceID       string   `json:"face_id,omitempty"`
+	FaceNumber   *int     `json:"face_number"`
+	PersonID     string   `json:"person_id,omitempty"`
+	PersonName   string   `json:"person_name"`
+	HasName      bool     `json:"has_name"`
+	IsNotTracked bool     `json:"is_not_tracked"`
+	Assignment   string   `json:"assignment_type"`
+	Confidence   *float64 `json:"confidence,omitempty"`
+	Margin       *float64 `json:"margin,omitempty"`
+	Consistency  *float64 `json:"consistency,omitempty"`
+	ClusterInfo  string   `json:"cluster_info,omitempty"`
+	ClusterID    string   `json:"cluster_id,omitempty"`
 }
 
 type peopleExportPhoto struct {
-	CollectionID   string             `json:"collection_id,omitempty"`
-	CollectionName string             `json:"collection_name,omitempty"`
-	PhotoPathID    string             `json:"photo_path_id,omitempty"`
-	RelativePath   string             `json:"relative_path"`
-	FaceCount      int                `json:"face_count"`
-	Faces          []peopleExportFace `json:"faces"`
+	CollectionID        string             `json:"collection_id,omitempty"`
+	CollectionName      string             `json:"collection_name,omitempty"`
+	PhotoPathID         string             `json:"photo_path_id,omitempty"`
+	RelativePath        string             `json:"relative_path"`
+	FaceCount           int                `json:"face_count"`
+	FaceCountAll        int                `json:"face_count_all"`
+	FaceCountNotTracked int                `json:"face_count_not_tracked"`
+	FaceCountNoName     int                `json:"face_count_no_name"`
+	Faces               []peopleExportFace `json:"faces"`
 }
 
 type peopleExportCollection struct {
-	ID     string              `json:"id,omitempty"`
-	Name   string              `json:"name"`
-	Photos []peopleExportPhoto `json:"photos"`
+	ID       string              `json:"id,omitempty"`
+	Name     string              `json:"name"`
+	RootPath string              `json:"root_path"`
+	Photos   []peopleExportPhoto `json:"photos"`
 }
 
 type peopleExportOptions struct {
@@ -514,6 +520,7 @@ type peopleExportOptions struct {
 	IncludeUnnamed    bool
 	IncludeUnassigned bool
 	IncludeMissing    bool
+	IncludeDontTrack  bool
 	Scores            bool
 	WithIDs           bool
 	Pretty            bool
@@ -539,6 +546,7 @@ func peopleExportCommand(ctx context.Context, application *app.App, args []strin
 	includeUnnamed := flags.Bool("include-unnamed", false, "include assigned people without names")
 	includeUnassigned := flags.Bool("include-unassigned", false, "include unknown, ambiguous, and unassigned faces")
 	includeMissing := flags.Bool("include-missing", false, "include paths marked missing")
+	includeDontTrack := flags.Bool("include-dont-track", false, "include faces assigned to people marked don't track")
 	scores := flags.Bool("scores", false, "include recognition and cluster scores")
 	withIDs := flags.Bool("with-ids", false, "include entity IDs")
 	pretty := flags.Bool("pretty", false, "indent JSON with two spaces")
@@ -554,7 +562,7 @@ func peopleExportCommand(ctx context.Context, application *app.App, args []strin
 	if *format != "columns" && *format != "csv" && *format != "json" {
 		return peopleExportUsageError("--format must be columns, csv, or json", scope)
 	}
-	options := peopleExportOptions{Scope: args[0], CollectionIDs: collectionIDs.values, Photo: *photo, PersonID: *personID, Format: *format, Output: *output, Force: *force, IncludeUnnamed: *includeUnnamed, IncludeUnassigned: *includeUnassigned, IncludeMissing: *includeMissing, Scores: *scores, WithIDs: *withIDs, Pretty: *pretty}
+	options := peopleExportOptions{Scope: args[0], CollectionIDs: collectionIDs.values, Photo: *photo, PersonID: *personID, Format: *format, Output: *output, Force: *force, IncludeUnnamed: *includeUnnamed, IncludeUnassigned: *includeUnassigned, IncludeMissing: *includeMissing, IncludeDontTrack: *includeDontTrack, Scores: *scores, WithIDs: *withIDs, Pretty: *pretty}
 	if options.Scope == "photo" && (len(options.CollectionIDs) != 1 || options.Photo == "") {
 		return peopleExportUsageError("export people photo requires exactly one --collection-id and --photo", scope)
 	}
@@ -577,7 +585,7 @@ func peopleExportCommand(ctx context.Context, application *app.App, args []strin
 	query := map[string]any{
 		"scope": options.Scope, "collection_ids": options.CollectionIDs, "photo": options.Photo, "person_id": options.PersonID,
 		"format": options.Format, "include_unnamed": options.IncludeUnnamed, "include_unassigned": options.IncludeUnassigned,
-		"include_missing": options.IncludeMissing, "scores": options.Scores, "with_ids": options.WithIDs, "pretty": options.Pretty,
+		"include_missing": options.IncludeMissing, "include_dont_track": options.IncludeDontTrack, "scores": options.Scores, "with_ids": options.WithIDs, "pretty": options.Pretty,
 	}
 	data, err := renderPeopleExport(collections, options, query, actualFaces, exportedFaces)
 	if err != nil {
@@ -595,7 +603,7 @@ func peopleExportUsageError(message, scope string) error {
 	} else if scope == "person" {
 		usage = "Usage: whothatface export people person --person-id ID [options]\n\n"
 	}
-	return fmt.Errorf("%s\n%sOptions: --format columns|csv|json (default columns), --output PATH, --scores, --with-ids, --include-unnamed, --include-unassigned, --include-missing, --pretty, --force", message, usage)
+	return fmt.Errorf("%s\n%sOptions: --format columns|csv|json (default columns), --output PATH, --scores, --with-ids, --include-unnamed, --include-unassigned, --include-dont-track, --include-missing, --pretty, --force", message, usage)
 }
 
 type multiStringFlag struct{ values []string }
@@ -615,8 +623,12 @@ func loadPeopleExport(ctx context.Context, database *sql.DB, options peopleExpor
 		WHERE a.status IN ('completed', 'completed_with_errors')
 		AND NOT EXISTS (SELECT 1 FROM analyses newer WHERE newer.asset_id = a.asset_id AND newer.status IN ('completed', 'completed_with_errors') AND (newer.completed_at > a.completed_at OR (newer.completed_at = a.completed_at AND newer.created_at > a.created_at)))
 	)
-	SELECT c.id, c.name, pp.id, pp.relative_path, COUNT(f.id) OVER (PARTITION BY pp.id),
-	       f.id, f.face_index, COALESCE(ca.person_id, ''), COALESCE(NULLIF(p.name, ''), ''), COALESCE(ca.state, 'unassigned'),
+	SELECT c.id, c.name, c.root_path, pp.id, pp.relative_path,
+	       f.id, f.face_index, COALESCE(ca.person_id, ''),
+	       COALESCE(NULLIF(p.name, ''), CASE WHEN ca.person_id IS NOT NULL THEN substr(ca.person_id, -8) ELSE '' END),
+	       CASE WHEN p.name IS NOT NULL AND trim(p.name) <> '' THEN 1 ELSE 0 END,
+	       CASE WHEN COALESCE(p.dont_track, 0) = 1 OR fd.disposition = 'dont-track' THEN 1 ELSE 0 END,
+	       COALESCE(ca.state, 'unassigned'),
 	       rc.similarity, rc.margin, cl.consistency, COALESCE(cl.id, ''),
 	       CASE WHEN cl.id IS NULL THEN '' WHEN cl.is_mixed = 1 THEN 'Mixed'
 	            WHEN cl.people_count > 1 THEN 'Multiple'
@@ -627,6 +639,7 @@ func loadPeopleExport(ctx context.Context, database *sql.DB, options peopleExpor
 	LEFT JOIN faces f ON f.analysis_id = a.id
 	LEFT JOIN current_face_assignments ca ON ca.face_id = f.id
 	LEFT JOIN people p ON p.id = ca.person_id
+	LEFT JOIN current_face_dispositions fd ON fd.face_id = f.id
 	LEFT JOIN recognition_candidates rc ON rc.id = (SELECT r2.id FROM recognition_candidates r2 WHERE r2.face_id = f.id ORDER BY r2.created_at DESC, r2.rank LIMIT 1)
 	LEFT JOIN (SELECT c0.id, c0.consistency, c0.is_mixed, c0.proposed_person_id,
 	                  COALESCE(p0.name, '') AS person_name, COUNT(DISTINCT ca0.person_id) AS people_count
@@ -666,33 +679,43 @@ func loadPeopleExport(ctx context.Context, database *sql.DB, options peopleExpor
 	photoIndex := map[string]int{}
 	actualFaces, exportedFaces := 0, 0
 	for rows.Next() {
-		var collectionID, collectionName, pathID, relativePath string
-		var faceCount int
+		var collectionID, collectionName, collectionRoot, pathID, relativePath string
 		var faceID, personID, personName, assignment, clusterID, clusterInfo sql.NullString
+		var hasName, isNotTracked int
 		var faceNumber sql.NullInt64
 		var confidence, margin, consistency sql.NullFloat64
-		if err := rows.Scan(&collectionID, &collectionName, &pathID, &relativePath, &faceCount, &faceID, &faceNumber, &personID, &personName, &assignment, &confidence, &margin, &consistency, &clusterID, &clusterInfo); err != nil {
+		if err := rows.Scan(&collectionID, &collectionName, &collectionRoot, &pathID, &relativePath, &faceID, &faceNumber, &personID, &personName, &hasName, &isNotTracked, &assignment, &confidence, &margin, &consistency, &clusterID, &clusterInfo); err != nil {
 			return nil, 0, 0, err
 		}
 		ci, ok := collectionIndex[collectionID]
 		if !ok {
 			ci = len(result)
 			collectionIndex[collectionID] = ci
-			result = append(result, peopleExportCollection{ID: collectionID, Name: collectionName})
+			result = append(result, peopleExportCollection{ID: collectionID, Name: collectionName, RootPath: collectionRoot})
 		}
 		key := collectionID + "\x00" + pathID
 		pi, ok := photoIndex[key]
 		if !ok {
 			pi = len(result[ci].Photos)
 			photoIndex[key] = pi
-			result[ci].Photos = append(result[ci].Photos, peopleExportPhoto{CollectionID: collectionID, CollectionName: collectionName, PhotoPathID: pathID, RelativePath: relativePath, FaceCount: faceCount})
-			actualFaces += faceCount
+			result[ci].Photos = append(result[ci].Photos, peopleExportPhoto{CollectionID: collectionID, CollectionName: collectionName, PhotoPathID: pathID, RelativePath: relativePath})
 		}
 		if faceID.Valid {
-			if options.Scope != "person" && !includePeopleExportFace(personName.String, assignment.String, options) {
+			photo := &result[ci].Photos[pi]
+			photo.FaceCountAll++
+			actualFaces++
+			if isNotTracked != 0 {
+				photo.FaceCountNotTracked++
+			} else {
+				photo.FaceCount++
+			}
+			if hasName == 0 {
+				photo.FaceCountNoName++
+			}
+			if !includePeopleExportFace(hasName != 0, assignment.String, isNotTracked != 0, options) {
 				continue
 			}
-			face := peopleExportFace{FaceID: faceID.String, PersonID: personID.String, PersonName: personName.String, Assignment: assignment.String, ClusterID: clusterID.String, ClusterInfo: clusterInfo.String}
+			face := peopleExportFace{FaceID: faceID.String, PersonID: personID.String, PersonName: personName.String, HasName: hasName != 0, IsNotTracked: isNotTracked != 0, Assignment: assignment.String, ClusterID: clusterID.String, ClusterInfo: clusterInfo.String}
 			if faceNumber.Valid {
 				value := int(faceNumber.Int64)
 				face.FaceNumber = &value
@@ -716,9 +739,12 @@ func loadPeopleExport(ctx context.Context, database *sql.DB, options peopleExpor
 	return result, actualFaces, exportedFaces, rows.Err()
 }
 
-func includePeopleExportFace(personName, assignment string, options peopleExportOptions) bool {
+func includePeopleExportFace(hasName bool, assignment string, isNotTracked bool, options peopleExportOptions) bool {
+	if isNotTracked && !options.IncludeDontTrack {
+		return false
+	}
 	if assignment == "provisional" || assignment == "assigned-system" || assignment == "assigned-user" {
-		return strings.TrimSpace(personName) != "" || options.IncludeUnnamed
+		return hasName || options.IncludeUnnamed
 	}
 	return options.IncludeUnassigned && (assignment == "unknown" || assignment == "ambiguous" || assignment == "unassigned")
 }
@@ -732,7 +758,7 @@ func exportPlaceholders(count int) string {
 }
 
 func renderPeopleExport(collections []peopleExportCollection, options peopleExportOptions, query map[string]any, actualFaces, exportedFaces int) ([]byte, error) {
-	fields := []string{"collection_name", "relative_path", "face_count", "face_number", "person_name", "assignment_type"}
+	fields := []string{"collection_name", "collection_root_path", "relative_path", "face_count", "face_count_all", "face_count_not_tracked", "face_count_no_name", "face_number", "person_name", "has_name", "is_not_tracked", "assignment_type"}
 	if options.Scores {
 		fields = append(fields, "confidence", "margin", "consistency", "cluster_info")
 	}
@@ -740,12 +766,12 @@ func renderPeopleExport(collections []peopleExportCollection, options peopleExpo
 		fields = append(fields, "collection_id", "photo_path_id", "face_id", "person_id", "cluster_id")
 	}
 	value := func(collection peopleExportCollection, photo peopleExportPhoto, face *peopleExportFace) []string {
-		row := []string{collection.Name, photo.RelativePath, strconv.Itoa(photo.FaceCount), "", "", ""}
+		row := []string{collection.Name, collection.RootPath, photo.RelativePath, strconv.Itoa(photo.FaceCount), strconv.Itoa(photo.FaceCountAll), strconv.Itoa(photo.FaceCountNotTracked), strconv.Itoa(photo.FaceCountNoName), "", "", "false", "false", ""}
 		if face != nil {
 			if face.FaceNumber != nil {
-				row[3] = strconv.Itoa(*face.FaceNumber)
+				row[7] = strconv.Itoa(*face.FaceNumber)
 			}
-			row[4], row[5] = face.PersonName, face.Assignment
+			row[8], row[9], row[10], row[11] = face.PersonName, strconv.FormatBool(face.HasName), strconv.FormatBool(face.IsNotTracked), face.Assignment
 		}
 		if options.Scores {
 			for _, score := range [](*float64){faceScore(face, 0), faceScore(face, 1), faceScore(face, 2)} {
