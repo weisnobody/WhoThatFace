@@ -273,6 +273,9 @@ func TestPeopleExportFiltersFacesAndPreservesActualCounts(t *testing.T) {
 	if lines := strings.Count(output.String(), "\n"); lines != 3 {
 		t.Fatalf("CSV lines = %d, want header plus two faces: %s", lines, output.String())
 	}
+	if !strings.Contains(output.String(), "Face:Unknown") {
+		t.Fatalf("unknown face tag missing from export: %s", output.String())
+	}
 	output.Reset()
 	if err := run(ctx, []string{"--config", configPath, "export", "people", "collection", "--collection-id", "collection-1", "--include-unassigned", "--include-missing", "--include-dont-track", "--format", "csv"}, &output, &output); err != nil {
 		t.Fatal(err)
@@ -330,11 +333,27 @@ func TestPeopleExportFiltersDontTrackFaces(t *testing.T) {
 		{name: "ordinary face", assignment: "assigned-user", want: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got := includePeopleExportFace(true, test.assignment, test.tracked, peopleExportOptions{IncludeDontTrack: test.include})
+			got := includePeopleExportFace(true, test.assignment, test.tracked, false, peopleExportOptions{IncludeDontTrack: test.include})
 			if got != test.want {
 				t.Fatalf("includePeopleExportFace() = %v, want %v", got, test.want)
 			}
 		})
+	}
+}
+
+func TestPeopleExportOmitsAmbiguousAndFalseDetectionFaces(t *testing.T) {
+	for _, test := range []struct {
+		assignment, disposition string
+		wantOmit                bool
+	}{
+		{assignment: "ambiguous", wantOmit: true},
+		{disposition: "false-detection", wantOmit: true},
+		{assignment: "unknown", wantOmit: false},
+		{assignment: "assigned-user", disposition: "incorrect-assignment", wantOmit: false},
+	} {
+		if got := omitPeopleExportFace(test.assignment, test.disposition); got != test.wantOmit {
+			t.Fatalf("omitPeopleExportFace(%q, %q) = %v, want %v", test.assignment, test.disposition, got, test.wantOmit)
+		}
 	}
 }
 

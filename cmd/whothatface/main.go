@@ -628,7 +628,7 @@ func loadPeopleExport(ctx context.Context, database *sql.DB, options peopleExpor
 	       COALESCE(NULLIF(p.name, ''), CASE WHEN ca.person_id IS NOT NULL THEN substr(ca.person_id, -8) ELSE '' END),
 	       CASE WHEN p.name IS NOT NULL AND trim(p.name) <> '' THEN 1 ELSE 0 END,
 	       CASE WHEN COALESCE(p.dont_track, 0) = 1 OR fd.disposition = 'dont-track' THEN 1 ELSE 0 END,
-	       COALESCE(ca.state, 'unassigned'),
+	       COALESCE(ca.state, 'unassigned'), COALESCE(fd.disposition, ''),
 	       rc.similarity, rc.margin, cl.consistency, COALESCE(cl.id, ''),
 	       CASE WHEN cl.id IS NULL THEN '' WHEN cl.is_mixed = 1 THEN 'Mixed'
 	            WHEN cl.people_count > 1 THEN 'Multiple'
@@ -680,11 +680,11 @@ func loadPeopleExport(ctx context.Context, database *sql.DB, options peopleExpor
 	actualFaces, exportedFaces := 0, 0
 	for rows.Next() {
 		var collectionID, collectionName, collectionRoot, pathID, relativePath string
-		var faceID, personID, personName, assignment, clusterID, clusterInfo sql.NullString
+		var faceID, personID, personName, assignment, disposition, clusterID, clusterInfo sql.NullString
 		var hasName, isNotTracked int
 		var faceNumber sql.NullInt64
 		var confidence, margin, consistency sql.NullFloat64
-		if err := rows.Scan(&collectionID, &collectionName, &collectionRoot, &pathID, &relativePath, &faceID, &faceNumber, &personID, &personName, &hasName, &isNotTracked, &assignment, &confidence, &margin, &consistency, &clusterID, &clusterInfo); err != nil {
+		if err := rows.Scan(&collectionID, &collectionName, &collectionRoot, &pathID, &relativePath, &faceID, &faceNumber, &personID, &personName, &hasName, &isNotTracked, &assignment, &disposition, &confidence, &margin, &consistency, &clusterID, &clusterInfo); err != nil {
 			return nil, 0, 0, err
 		}
 		ci, ok := collectionIndex[collectionID]
@@ -701,6 +701,9 @@ func loadPeopleExport(ctx context.Context, database *sql.DB, options peopleExpor
 			result[ci].Photos = append(result[ci].Photos, peopleExportPhoto{CollectionID: collectionID, CollectionName: collectionName, PhotoPathID: pathID, RelativePath: relativePath})
 		}
 		if faceID.Valid {
+			if omitPeopleExportFace(assignment.String, disposition.String) {
+				continue
+			}
 			photo := &result[ci].Photos[pi]
 			photo.FaceCountAll++
 			actualFaces++
@@ -712,8 +715,13 @@ func loadPeopleExport(ctx context.Context, database *sql.DB, options peopleExpor
 			if hasName == 0 {
 				photo.FaceCountNoName++
 			}
-			if !includePeopleExportFace(hasName != 0, assignment.String, isNotTracked != 0, options) {
+			unknownTag := assignment.String == "unknown" || disposition.String == "incorrect-assignment" || (assignment.String == "unassigned" && personID.String == "")
+			if !includePeopleExportFace(hasName != 0, assignment.String, isNotTracked != 0, unknownTag, options) {
 				continue
+			}
+			if unknownTag {
+				personName.String = "Face:Unknown"
+				hasName = 0
 			}
 			face := peopleExportFace{FaceID: faceID.String, PersonID: personID.String, PersonName: personName.String, HasName: hasName != 0, IsNotTracked: isNotTracked != 0, Assignment: assignment.String, ClusterID: clusterID.String, ClusterInfo: clusterInfo.String}
 			if faceNumber.Valid {
@@ -739,9 +747,16 @@ func loadPeopleExport(ctx context.Context, database *sql.DB, options peopleExpor
 	return result, actualFaces, exportedFaces, rows.Err()
 }
 
-func includePeopleExportFace(hasName bool, assignment string, isNotTracked bool, options peopleExportOptions) bool {
+func omitPeopleExportFace(assignment, disposition string) bool {
+	return assignment == "ambiguous" || disposition == "false-detection"
+}
+
+func includePeopleExportFace(hasName bool, assignment string, isNotTracked bool, unknownTag bool, options peopleExportOptions) bool {
 	if isNotTracked && !options.IncludeDontTrack {
 		return false
+	}
+	if unknownTag && assignment != "unknown" {
+		return true
 	}
 	if assignment == "provisional" || assignment == "assigned-system" || assignment == "assigned-user" {
 		return hasName || options.IncludeUnnamed

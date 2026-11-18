@@ -971,7 +971,7 @@ func (s *Server) reviewPhotoDetail(w http.ResponseWriter, r *http.Request, pathI
 		if personName == "" {
 			personName = "Unassigned"
 		}
-		body.WriteString(`<article class="` + cardClass + `" data-face-id="` + template.HTMLEscapeString(value.ID) + `"><div class="photo-face-heading"><strong>Face ` + fmt.Sprint(value.Index+1) + `:</strong> `)
+		body.WriteString(`<article class="` + cardClass + `" data-face-id="` + template.HTMLEscapeString(value.ID) + `" data-face-state="` + template.HTMLEscapeString(value.State) + `" data-face-person-id="` + template.HTMLEscapeString(value.PersonID) + `"><div class="photo-face-heading"><strong>Face ` + fmt.Sprint(value.Index+1) + `:</strong> `)
 		if value.PersonID != "" && value.Person != "" {
 			body.WriteString(`<img loading="lazy" class="assigned-face-person-image" alt="" src="/api/people/` + template.HTMLEscapeString(value.PersonID) + `/representative"> `)
 			body.WriteString(`<a href="/review/people/` + template.HTMLEscapeString(value.PersonID) + `">` + template.HTMLEscapeString(personName) + `</a>`)
@@ -995,7 +995,11 @@ func (s *Server) reviewPhotoDetail(w http.ResponseWriter, r *http.Request, pathI
 			body.WriteString(`<p class="photo-cluster"><strong>Cluster:</strong> No cluster</p>`)
 		}
 		if account.Role != auth.Viewer {
-			body.WriteString(`<div class="photo-actions"><button type="button" data-action="unknown" data-face-id="` + template.HTMLEscapeString(value.ID) + `">Unknown</button><button type="button" data-action="ambiguous" data-face-id="` + template.HTMLEscapeString(value.ID) + `">Ambiguous</button><button type="button" data-action="disposition" data-disposition="incorrect-assignment" data-face-id="` + template.HTMLEscapeString(value.ID) + `">Incorrect assignment</button><button type="button" data-action="disposition" data-disposition="false-detection" data-face-id="` + template.HTMLEscapeString(value.ID) + `">False detection</button><input class="person-select-filter" data-person-filter="photo-assignment-options-` + template.HTMLEscapeString(value.ID) + `" value="` + template.HTMLEscapeString(value.Person) + `" placeholder="Type to filter people"><select class="photo-person-select" id="photo-assignment-options-` + template.HTMLEscapeString(value.ID) + `" data-assignment-person="` + template.HTMLEscapeString(value.ID) + `"><option value="" data-person-name="unknown">Unknown</option><option value="__ambiguous__" data-person-name="ambiguous">Ambiguous</option>`)
+			body.WriteString(`<div class="photo-actions"><button type="button" data-action="unknown" data-face-id="` + template.HTMLEscapeString(value.ID) + `">Unknown</button><button type="button" data-action="ambiguous" data-face-id="` + template.HTMLEscapeString(value.ID) + `">Ambiguous</button><button type="button" data-action="disposition" data-disposition="incorrect-assignment" data-face-id="` + template.HTMLEscapeString(value.ID) + `">Incorrect</button><button type="button" data-action="disposition" data-disposition="false-detection" data-face-id="` + template.HTMLEscapeString(value.ID) + `">No Face</button>`)
+			if value.PersonID != "" {
+				body.WriteString(`<button type="button" data-action="person-dont-track" data-person-id="` + template.HTMLEscapeString(value.PersonID) + `">Don't Track</button>`)
+			}
+			body.WriteString(`<input class="person-select-filter" data-person-filter="photo-assignment-options-` + template.HTMLEscapeString(value.ID) + `" value="` + template.HTMLEscapeString(value.Person) + `" placeholder="Type to filter people"><select class="photo-person-select" id="photo-assignment-options-` + template.HTMLEscapeString(value.ID) + `" data-assignment-person="` + template.HTMLEscapeString(value.ID) + `"><option value="" data-person-name="unknown">Unknown</option><option value="__ambiguous__" data-person-name="ambiguous">Ambiguous</option>`)
 			for _, person := range people {
 				body.WriteString(`<option value="` + template.HTMLEscapeString(person.ID) + `" data-person-name="` + template.HTMLEscapeString(person.Name) + `"` + selectedAttr(person.ID, value.PersonID) + `>` + template.HTMLEscapeString(person.Name) + `</option>`)
 			}
@@ -1013,7 +1017,7 @@ func (s *Server) reviewPhotoDetail(w http.ResponseWriter, r *http.Request, pathI
 	if len(assignedFaces) > 0 {
 		body.WriteString(`<article class="card photo-face assigned-group"><div class="photo-face-heading"><strong>Assigned faces</strong></div>`)
 		for _, value := range assignedFaces {
-			body.WriteString(`<div class="assigned-face-line"><strong>Face ` + fmt.Sprint(value.Index+1) + `:</strong> `)
+			body.WriteString(`<div class="assigned-face-line" data-face-state="` + template.HTMLEscapeString(value.State) + `" data-face-person-id="` + template.HTMLEscapeString(value.PersonID) + `"><strong>Face ` + fmt.Sprint(value.Index+1) + `:</strong> `)
 			if value.PersonID != "" && value.Person != "" {
 				body.WriteString(`<img loading="lazy" class="assigned-face-person-image" alt="" src="/api/people/` + template.HTMLEscapeString(value.PersonID) + `/representative"> `)
 				body.WriteString(`<a href="/review/people/` + template.HTMLEscapeString(value.PersonID) + `">` + template.HTMLEscapeString(value.Person) + `</a>`)
@@ -1024,12 +1028,16 @@ func (s *Server) reviewPhotoDetail(w http.ResponseWriter, r *http.Request, pathI
 		}
 		body.WriteString(`</article>`)
 	}
+	if account.Role != auth.Viewer {
+		body.WriteString(`<form id="photo-bulk-dont-track" class="photo-bulk-actions"><label><input type="checkbox" id="photo-bulk-confirm"> Bulk Action</label><label>Assignment <select id="photo-bulk-assignment"><option value="provisional" selected>Provisional</option><option value="assigned-user">User</option><option value="assigned-system">System</option><option value="other">Other</option></select></label><button type="button" data-action="bulk-dont-track">Don't Track</button></form>`)
+	}
 	body.WriteString(`</div></div>`)
 	if account.Role != auth.Viewer {
 		body.WriteString(`<script src="/static/photo.js" defer></script>`)
 	}
 	pageStyle := template.CSS(`#photo-page{max-width:100%}.photo-header{display:block;position:sticky;top:0;z-index:10;background:#fff;padding:4px 0}.photo-header h1{margin:.15rem 0;overflow-wrap:anywhere}.photo-summary-table{display:flex;flex-wrap:wrap;gap:12px;margin:10px 0 0}.photo-summary-table>div{min-width:7rem}.photo-summary-table dt{font-size:.8em;color:#555}.photo-summary-table dd{margin:2px 0 0;font-weight:600}.photo-summary-table a{font-weight:600}.photo-path-summary{margin:.5rem 0}.photo-size-controls{display:flex;align-items:center;gap:.75rem;max-width:840px}.photo-size-controls button{margin-left:auto}.photo-detail{position:relative;display:inline-block;max-width:100%}.photo-detail>img{display:block;width:auto;max-width:min(420px,90vw);max-height:70vh}.photo-detail.photo-size-0-25>img{max-width:min(105px,90vw);max-height:17.5vh}.photo-detail.photo-size-0-5>img{max-width:min(210px,90vw);max-height:35vh}.photo-detail.photo-size-1>img{max-width:min(420px,90vw);max-height:70vh}.photo-detail.photo-size-1-5>img{max-width:min(630px,90vw);max-height:90vh}.photo-detail.photo-size-2>img{max-width:min(840px,100vw);max-height:100vh}.photo-boxes{position:absolute;inset:0}.photo-box{position:absolute;border:2px solid #f00;background:rgba(204,0,0,.15);pointer-events:none}.photo-face-number{position:absolute;transform:translateX:.15rem);color:#900;font-size:.8rem;line-height:1;pointer-events:none}.photo-face-grid{display:flex;flex-wrap:wrap;gap:18px;margin-top:18px}.photo-face{width:min(420px,45vw);border:2px solid #c62828;padding:10px}.photo-face.provisional{border-color:#d6a800}.photo-face.needs-attention{border-color:#c62828}.photo-face-heading{font-size:1rem;line-height:1.35}.photo-face .candidate-list,.photo-face .person-candidates{font-size:.9em;line-height:1.35;margin-top:6px}.photo-cluster{margin:.5rem 0}.photo-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}.photo-actions select{max-width:100%}.photo-actions .person-select-filter{min-width:10rem}.photo-size{border:0;padding:0;margin:.5rem 0;display:flex;gap:.35rem;align-items:center}.assigned-group{border-color:#0a2}.assigned-face-line{padding:.35rem 0;border-top:1px solid #ddd}.assigned-face-line:first-of-type{border-top:0}@media(max-width:600px){.photo-face{width:100%}}`)
 	pageStyle = template.CSS(string(pageStyle) + `.photo-size-controls{gap:.35rem}.photo-size-controls button{margin-left:.25rem}.photo-face-number{transform:translateX(.35rem);color:#f00;font-weight:700}.assigned-face-line{display:flex;align-items:center;gap:.35rem}.assigned-face-person-image{max-height:32px;width:auto;border-radius:4px;vertical-align:middle}`)
+	pageStyle = template.CSS(string(pageStyle) + `.photo-bulk-actions{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin-top:18px}`)
 	pageStyle = template.CSS(string(pageStyle) + `.photo-box{border-color:#D0021B;background:rgba(208,2,27,.15)}.photo-box.reference{border-color:#50E3C2;background:rgba(80,227,194,.15)}.photo-box.assigned{border-color:#7ED321;background:rgba(126,211,33,.15)}.photo-box.provisional{border-color:#F8E71C;background:rgba(248,231,28,.15)}.photo-face{border-color:#D0021B}.photo-face.provisional{border-color:#F8E71C}.photo-face.needs-attention{border-color:#D0021B}.assigned-group{border-color:#7ED321}`)
 	s.render(w, map[string]any{"Title": relative, "Account": account, "Breadcrumb": template.HTML(`<a href="/review/photos">Photos</a>`), "Body": template.HTML(body.String()), "PageStyle": pageStyle})
 }
@@ -2610,6 +2618,39 @@ func (s *Server) photoScript(w http.ResponseWriter, _ *http.Request) {
   document.querySelectorAll('[data-action="disposition"]').forEach((button) => {
     button.onclick = () => send(button.dataset.faceId, '/api/faces/' + encodeURIComponent(button.dataset.faceId) + '/disposition', {disposition:button.dataset.disposition, active:true});
   });
+  document.querySelectorAll('[data-action="person-dont-track"]').forEach((button) => {
+    button.onclick = async () => {
+      if (!confirm("Don't track this person?")) return;
+      const response = await fetch('/api/people/' + encodeURIComponent(button.dataset.personId) + '/dont-track', {
+        method: 'POST', headers: {'Content-Type':'application/json','X-CSRF-Token':page.dataset.csrf}, body: JSON.stringify({dont_track:true})
+      });
+      if (!response.ok) { alert(await response.text()); return; }
+      location.reload();
+    };
+  });
+  const bulkButton = document.querySelector('[data-action="bulk-dont-track"]');
+  if (bulkButton) {
+    bulkButton.onclick = async () => {
+      const confirmation = document.getElementById('photo-bulk-confirm');
+      if (!confirmation || !confirmation.checked) { alert('Check "Bulk Action" before using this action.'); return; }
+      const selected = document.getElementById('photo-bulk-assignment').value;
+      const personIDs = new Set(Array.from(document.querySelectorAll('[data-face-person-id]')).filter((face) => {
+        const state = face.dataset.faceState;
+        return face.dataset.facePersonId && (selected === 'other'
+          ? state !== 'assigned-user' && state !== 'assigned-system' && state !== 'provisional'
+          : state === selected);
+      }).map((face) => face.dataset.facePersonId));
+      if (!personIDs.size) { alert('No linked faces match the selected assignment.'); return; }
+      if (!confirm("Don't track " + personIDs.size + " " + (personIDs.size === 1 ? 'person' : 'people') + '?')) return;
+      for (const personID of personIDs) {
+        const response = await fetch('/api/people/' + encodeURIComponent(personID) + '/dont-track', {
+          method: 'POST', headers: {'Content-Type':'application/json','X-CSRF-Token':page.dataset.csrf}, body: JSON.stringify({dont_track:true})
+        });
+        if (!response.ok) { alert(await response.text()); return; }
+      }
+      location.reload();
+    };
+  }
 })();
 `))
 }
