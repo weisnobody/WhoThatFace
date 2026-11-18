@@ -22,6 +22,7 @@ import (
 	"github.com/weisnobody/whothatface/internal/audit"
 	"github.com/weisnobody/whothatface/internal/auth"
 	"github.com/weisnobody/whothatface/internal/candidates"
+	"github.com/weisnobody/whothatface/internal/collection"
 	"github.com/weisnobody/whothatface/internal/id"
 	"github.com/weisnobody/whothatface/internal/jobs"
 	"github.com/weisnobody/whothatface/internal/media"
@@ -306,6 +307,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /admin/collections", s.adminCollections)
 	mux.HandleFunc("POST /api/admin/accounts", s.adminCreateAccount)
 	mux.HandleFunc("POST /api/admin/collections", s.adminCreateCollection)
+	mux.HandleFunc("POST /api/admin/collections/{collectionID}/scan", s.adminScanCollection)
 	mux.HandleFunc("POST /api/admin/pipelines", s.adminCreatePipeline)
 	mux.HandleFunc("POST /api/admin/accounts/{accountID}/password", s.adminResetPassword)
 	mux.HandleFunc("POST /api/admin/accounts/{accountID}/disabled", s.adminDisableAccount)
@@ -4336,27 +4338,111 @@ func (s *Server) adminCollections(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	rows, err := s.db.QueryContext(r.Context(), `SELECT name, root_path, enabled FROM collections ORDER BY name`)
+	rows, err := s.db.QueryContext(r.Context(), `SELECT id, name, root_path, enabled FROM collections ORDER BY name`)
 	if err != nil {
 		http.Error(w, "collection lookup failed", http.StatusInternalServerError)
 		return
 	}
 	defer rows.Close()
-	var body strings.Builder
-	body.WriteString(`<h1>Collections</h1><table><tr><th>Name</th><th>Root</th><th>Enabled</th></tr>`)
-	for rows.Next() {
-		var name, root string
-		var enabled int
-		if rows.Scan(&name, &root, &enabled) == nil {
-			body.WriteString(`<tr><td>` + template.HTMLEscapeString(name) + `</td><td>` + template.HTMLEscapeString(root) + `</td><td>` + fmt.Sprint(enabled == 1) + `</td></tr>`)
-		}
-	}
 	csrf := ""
 	if cookie, err := r.Cookie("csrf"); err == nil {
 		csrf = cookie.Value
 	}
+	var body strings.Builder
+	body.WriteString(`<h1>Collections</h1><table><tr><th>Name</th><th>Root</th><th>Enabled</th><th>Created</th><th>Last scan</th><th>Photos</th><th>Faces</th><th>People</th><th>User</th><th>System</th><th>Provisional</th><th>Other</th><th>Actions</th></tr>`)
+	for rows.Next() {
+		var id, name, root string
+		var enabled int
+		if rows.Scan(&id, &name, &root, &enabled) == nil {
+			summary, summaryErr := collection.LoadSummary(r.Context(), s.db, id)
+			if summaryErr != nil {
+				http.Error(w, "collection summary lookup failed", http.StatusInternalServerError)
+				return
+			}
+			body.WriteString(`<tr><td>` + template.HTMLEscapeString(name) + `</td><td>` + template.HTMLEscapeString(root) + `</td><td>` + fmt.Sprint(enabled == 1) + `</td><td>` + template.HTMLEscapeString(displayTimestamp(summary.CreatedAt)) + `</td><td>` + template.HTMLEscapeString(displayTimestamp(summary.LastScanAt)) + `</td><td>` + fmt.Sprint(summary.Photos) + `</td><td>` + fmt.Sprint(summary.Faces) + `</td><td>` + fmt.Sprint(summary.People) + `</td><td>` + fmt.Sprint(summary.User) + `</td><td>` + fmt.Sprint(summary.System) + `</td><td>` + fmt.Sprint(summary.Provisional) + `</td><td>` + fmt.Sprint(summary.Other) + `</td><td><form method="post" action="/api/admin/collections/` + template.HTMLEscapeString(id) + `/scan" data-admin-json><input type="hidden" name="csrf" value="` + template.HTMLEscapeString(csrf) + `"><button type="submit">Scan</button></form></td></tr>`)
+		}
+	}
 	body.WriteString(`</table><h2>Add collection</h2><form method="post" action="/api/admin/collections" data-admin-json><input type="hidden" name="csrf" value="` + template.HTMLEscapeString(csrf) + `"><label>Name <input name="name" required></label><label>Root path <input name="root" required></label><button>Create</button></form><script src="/static/admin.js" defer></script>`)
 	s.render(w, map[string]any{"Title": "Collections", "Account": account, "CSRF": csrf, "Body": template.HTML(body.String())})
+}
+
+func displayTimestamp(value string) string {
+	dot := strings.IndexByte(value, '.')
+	if dot < 0 {
+		return value
+	}
+	remainder := value[dot+1:]
+	if offset := strings.IndexAny(remainder, "Z+-"); offset >= 0 {
+		return value[:dot] + remainder[offset:]
+	}
+	return value[:dot]
+}
+
+func (s *Server) adminScanCollection(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.adminActor(w, r, true)
+	if !ok {
+		return
+	}
+	collectionID := r.PathValue("collectionID")
+	var root string
+	if err := s.db.QueryRowContext(r.Context(), `SELECT root_path FROM collections WHERE id = ?`, collectionID).Scan(&root); err != nil {
+		http.Error(w, "collection not found", http.StatusNotFound)
+		return
+	}
+	var active int
+	if err := s.db.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM scan_runs WHERE collection_id = ? AND status IN ('queued', 'running', 'paused')`, collectionID).Scan(&active); err != nil {
+		http.Error(w, "scan lookup failed", http.StatusInternalServerError)
+		return
+	}
+	if active != 0 {
+		http.Error(w, "a scan is already active for this collection", http.StatusConflict)
+		return
+	}
+	scanStore := media.NewStore(s.db)
+	scanRunID, err := scanStore.StartScan(r.Context(), collectionID)
+	if err != nil {
+		http.Error(w, "unable to start scan", http.StatusInternalServerError)
+		return
+	}
+	if err := audit.NewStore(s.db).Record(r.Context(), audit.Event{AccountID: actor.ID, Action: "collection-scan", EntityType: "scan", EntityID: scanRunID, New: map[string]any{"collection_id": collectionID}}); err != nil {
+		_ = scanStore.FinishScan(r.Context(), scanRunID, "failed", err.Error())
+		http.Error(w, "unable to record scan", http.StatusInternalServerError)
+		return
+	}
+	go s.runCollectionScan(collectionID, root, scanRunID)
+	writeJSON(w, http.StatusAccepted, map[string]any{"collection_id": collectionID, "scan_run_id": scanRunID})
+}
+
+func (s *Server) runCollectionScan(collectionID, root, scanRunID string) {
+	ctx := context.Background()
+	scanStore := media.NewStore(s.db)
+	scanner := media.Scanner{
+		Control: func() (string, error) {
+			var status string
+			err := s.db.QueryRowContext(ctx, `SELECT status FROM scan_runs WHERE id = ?`, scanRunID).Scan(&status)
+			return status, err
+		},
+		OnRecord: func(record media.FileRecord) error {
+			return scanStore.PersistScanRecord(ctx, collectionID, scanRunID, record)
+		},
+	}
+	records, err := scanner.ScanContext(ctx, root)
+	if err != nil {
+		_ = scanStore.FinishScan(ctx, scanRunID, "failed", err.Error())
+		return
+	}
+	seen := make([]string, 0, len(records))
+	for _, record := range records {
+		seen = append(seen, record.RelativePath)
+	}
+	if err := scanStore.FinalizeScan(ctx, collectionID, scanRunID, seen); err != nil {
+		_ = scanStore.FinishScan(ctx, scanRunID, "failed", err.Error())
+		return
+	}
+	if err := scanStore.FinishScan(ctx, scanRunID, "completed", ""); err != nil {
+		return
+	}
+	_, _ = jobs.NewStore(s.db).Enqueue(ctx, "analysis", 5, map[string]any{"collection_id": collectionID})
 }
 
 func (s *Server) adminActor(w http.ResponseWriter, r *http.Request, managerOK bool) (auth.Account, bool) {

@@ -25,6 +25,7 @@ import (
 	"github.com/weisnobody/whothatface/internal/auth"
 	"github.com/weisnobody/whothatface/internal/candidates"
 	"github.com/weisnobody/whothatface/internal/clustering"
+	"github.com/weisnobody/whothatface/internal/collection"
 	"github.com/weisnobody/whothatface/internal/config"
 	"github.com/weisnobody/whothatface/internal/db"
 	"github.com/weisnobody/whothatface/internal/id"
@@ -976,7 +977,11 @@ func collectionCommand(ctx context.Context, application *app.App, args []string,
 		if err := application.DB.QueryRowContext(ctx, `SELECT id, name, root_path, enabled, created_at, updated_at, neighbor_search_method FROM collections WHERE id = ?`, *collectionID).Scan(&id, &name, &root, &enabled, &created, &updated, &method); err != nil {
 			return err
 		}
-		return writeCommandResult(stdout, jsonOutput, "collection get", map[string]any{"id": id, "name": name, "root": root, "enabled": enabled == 1, "created_at": created, "updated_at": updated, "neighbor_search_method": method})
+		summary, err := collection.LoadSummary(ctx, application.DB, id)
+		if err != nil {
+			return err
+		}
+		return writeCommandResult(stdout, jsonOutput, "collection get", map[string]any{"id": id, "name": name, "root": root, "enabled": enabled == 1, "created_at": created, "updated_at": updated, "last_scan_at": summary.LastScanAt, "photos": summary.Photos, "faces": summary.Faces, "people": summary.People, "assignments": map[string]int{"user": summary.User, "system": summary.System, "provisional": summary.Provisional, "other": summary.Other}, "neighbor_search_method": method})
 	case "set-search":
 		flags := flag.NewFlagSet("collection set-search", flag.ContinueOnError)
 		flags.SetOutput(stderr)
