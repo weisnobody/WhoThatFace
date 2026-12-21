@@ -626,7 +626,7 @@ func TestReviewPersonRendersPhotosFacesAndActions(t *testing.T) {
 	if strings.Contains(clusterResponse.Body.String(), `value="person-4"`) {
 		t.Fatalf("cluster detail included unnamed person with no assigned faces: %s", clusterResponse.Body.String())
 	}
-	for _, value := range []string{"Who That Face", `class="breadcrumb">› <a href="/review/clusters">Clusters</a>`, "cluster-detail-controls", `value="to-assign">To Assign</option>`, "Proposed person", "Consistency", "Review version", "Candidate confidence", "class=\"grid cluster-grid\"", "class=\"card cluster-face assigned assigned-user\"", `value="person-1" selected`, "User:</strong> Cs:", `data-action="unknown"`, `data-action="ambiguous"`, `data-disposition="incorrect-assignment"`, `data-disposition="false-detection">No Face`, `data-disposition="dont-track">Don't Track`, "person-select-filter", "data-action=\"assign\"", "/review/photos?path_id=path-1", "/review/people/person-1"} {
+	for _, value := range []string{"Who That Face", `class="breadcrumb">› <a href="/review/clusters">Clusters</a>`, "cluster-detail-controls", `value="to-assign">To Assign</option>`, "Proposed person", "Consistency", "Review version", "Candidate confidence", "class=\"grid cluster-grid\"", "class=\"card cluster-face assigned assigned-user\"", `value="person-1" selected`, `class="provisional-assignment"`, "User:</strong> Cs:", `data-action="unknown"`, `data-action="ambiguous"`, `data-disposition="incorrect-assignment"`, `data-disposition="false-detection">No Face`, `data-disposition="dont-track">Don't Track`, "person-select-filter", "data-action=\"assign\"", "/review/photos?path_id=path-1", "/review/people/person-1"} {
 		if !strings.Contains(clusterResponse.Body.String(), value) {
 			t.Errorf("cluster detail missing %q: %s", value, clusterResponse.Body.String())
 		}
@@ -676,7 +676,7 @@ func TestReviewPersonRendersPhotosFacesAndActions(t *testing.T) {
 	if !strings.Contains(response.Body.String(), `value="person-2"`) {
 		t.Fatalf("person detail omitted named person with no assigned faces: %s", response.Body.String())
 	}
-	for _, value := range []string{"person-1", `class="breadcrumb">› <a href="/review/people">People</a>`, "/api/photos/path-1", "class=\"box reference\"", "class=\"card assigned\"", "class=\"grid\"", "dark green indicates", "User:", "90.0%", "Unknown", "Ambiguous", "Evaluation", "Key Photo", "Save", "/static/person.js", `class="person-summary-table"`, "<dt>Similarity</dt><dd>91.0% - 91.0%", "<dt>Cluster Min/Max</dt>", "<dt>Faces</dt><dd>1 / 1", "<dt>Possibles</dt><dd>0 / 0", "<dt>References</dt><dd>1", "<strong>Filter:</strong>", "<strong>Sort:</strong>", "All non-assigned", `value="assigned-system">assigned-system</option>`, "id=\"page-assignment-state\"", `data-person-filter="assignment-options-face-1"`, `value="person-1" selected`, `value="collection"`, `>Collection</option>`, `value="cluster"`, `>Cluster</option>`, `value="consistency"`, `>Consistency</option>`, `value="possibles"`, `>Possibles</option>`, `value="ref_recs"`, `>Ref Recs</option>`, `value="reference-or-recommended"`, `>Ref / Rec Refs</option>`, `value="without" selected`, `>With Out</option>`, `value="only"`, `>Only</option>`, `value="all"`, `>All</option>`} {
+	for _, value := range []string{"person-1", `class="breadcrumb">› <a href="/review/people">People</a>`, "/api/photos/path-1", "class=\"box reference\"", "class=\"card assigned\"", "class=\"grid\"", "dark green indicates", "User:", "90.0%", "Unknown", "Ambiguous", "Evaluation", "Key Photo", "Save", `class="provisional-assignment"`, "/static/person.js", `class="person-summary-table"`, "<dt>Similarity</dt><dd>91.0% - 91.0%", "<dt>Cluster Min/Max</dt>", "<dt>Faces</dt><dd>1 / 1", "<dt>Possibles</dt><dd>0 / 0", "<dt>References</dt><dd>1", "<strong>Filter:</strong>", "<strong>Sort:</strong>", "All non-assigned", `value="assigned-system">assigned-system</option>`, "id=\"page-assignment-state\"", `data-person-filter="assignment-options-face-1"`, `value="person-1" selected`, `value="collection"`, `>Collection</option>`, `value="cluster"`, `>Cluster</option>`, `value="consistency"`, `>Consistency</option>`, `value="possibles"`, `>Possibles</option>`, `value="ref_recs"`, `>Ref Recs</option>`, `value="reference-or-recommended"`, `>Ref / Rec Refs</option>`, `value="without" selected`, `>With Out</option>`, `value="only"`, `>Only</option>`, `value="all"`, `>All</option>`} {
 		if !strings.Contains(response.Body.String(), value) {
 			t.Errorf("person page is missing %q: %s", value, response.Body.String())
 		}
@@ -790,7 +790,7 @@ func TestReviewPersonRendersPhotosFacesAndActions(t *testing.T) {
 	if listResponse.Code != http.StatusOK {
 		t.Fatalf("photo list status = %d, body = %s", listResponse.Code, listResponse.Body.String())
 	}
-	for _, value := range []string{"Photos (2/2)", `id="photos-controls"`, `name="path" value="photo"`, `name="faces"`, `value="with" selected`, `name="assignment" value="assigned-user" checked`, `value="faces" selected`, `value="desc" selected`, `value="0.5" checked`, "Faces: 0 / 1", "/review/photos?path_id=path-1"} {
+	for _, value := range []string{"Photos (2/2)", `id="photos-controls"`, `name="path" value="photo"`, `name="faces"`, `value="with" selected`, `<select name="name">`, `value="all" selected>All</option>`, `name="assignment" value="assigned-user" checked`, `value="faces" selected`, `value="desc" selected`, `value="0.5" checked`, "Faces: 0 / 1", "/review/photos?path_id=path-1"} {
 		if !strings.Contains(listResponse.Body.String(), value) {
 			t.Errorf("photo list is missing %q: %s", value, listResponse.Body.String())
 		}
@@ -806,7 +806,7 @@ func TestReviewPersonRendersPhotosFacesAndActions(t *testing.T) {
 		t.Fatalf("unresolved photo review status = %d, body=%s", unresolvedResponse.Code, unresolvedResponse.Body.String())
 	}
 	unresolvedBody := unresolvedResponse.Body.String()
-	for _, value := range []string{"Candidates:", `class="photo-cluster"`, `>Incorrect</button>`, `>No Face</button>`, `data-action="person-dont-track"`, `>Don't Track</button>`, `data-disposition="incorrect-assignment"`, `data-assignment-person="face-1"`, `data-person-filter="photo-assignment-options-face-1"`, `class="photo-face-number"`, `href="/review/clusters/cluster-active">r-active</a>`, `href="/review/people/person-1">Renamed Person</a>:`, `<strong>Cs:</strong> —`, `<strong>Cn:</strong> 100%`, `<strong>Q:</strong> 90.0%`, `<strong>D:</strong> 99.0%`, `id="photo-bulk-confirm"`, `id="photo-bulk-assignment"`, `data-action="bulk-dont-track"`} {
+	for _, value := range []string{"Candidates:", `class="photo-cluster"`, `>Incorrect</button>`, `>No Face</button>`, `data-action="person-dont-track"`, `>Don't Track</button>`, `value="unassigned">Unassigned</option>`, `value="provisional-unassigned">Prov &amp; Unassigned</option>`, `data-disposition="incorrect-assignment"`, `data-assignment-person="face-1"`, `data-person-filter="photo-assignment-options-face-1"`, `class="photo-face-number"`, `href="/review/clusters/cluster-active">r-active</a>`, `href="/review/people/person-1">Renamed Person</a>:`, `<strong>Cs:</strong> —`, `<strong>Cn:</strong> 100%`, `<strong>Q:</strong> 90.0%`, `<strong>D:</strong> 99.0%`, `id="photo-bulk-confirm"`, `id="photo-bulk-assignment"`, `data-action="bulk-dont-track"`} {
 		if !strings.Contains(unresolvedBody, value) {
 			t.Fatalf("unresolved photo review missing %q: %s", value, unresolvedBody)
 		}
@@ -838,5 +838,12 @@ func TestReviewPersonRendersPhotosFacesAndActions(t *testing.T) {
 	}
 	if strings.Contains(notTrackedBody, `data-face-id="face-1" data-face-state=`) {
 		t.Fatalf("not-tracked face was still rendered as a normal face card: %s", notTrackedBody)
+	}
+	notTrackedPersonRequest := httptest.NewRequest(http.MethodGet, "/review/people/person-1", nil)
+	notTrackedPersonRequest.AddCookie(&http.Cookie{Name: "session", Value: token})
+	notTrackedPersonResponse := httptest.NewRecorder()
+	server.Handler().ServeHTTP(notTrackedPersonResponse, notTrackedPersonRequest)
+	if notTrackedPersonResponse.Code != http.StatusOK || !strings.Contains(notTrackedPersonResponse.Body.String(), `<s class="dont-track-name">Renamed Person</s>`) {
+		t.Fatalf("don't-track person name was not struck through: status=%d body=%s", notTrackedPersonResponse.Code, notTrackedPersonResponse.Body.String())
 	}
 }

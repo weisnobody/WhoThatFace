@@ -8,16 +8,19 @@ import (
 	"database/sql"
 	"embed"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
 	_ "image/jpeg"
 	"image/png"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/weisnobody/whothatface/internal/audit"
@@ -190,6 +193,9 @@ func (s Store) bestCandidate(ctx context.Context, personID string) (candidate, e
 		if err := s.populateSource(ctx, &value); err != nil {
 			continue
 		}
+		if _, err := os.Stat(filepath.Join(value.Root, filepath.FromSlash(value.Relative))); err != nil {
+			continue
+		}
 		return value, nil
 	}
 	return candidate{}, fmt.Errorf("%w: %q", ErrNoUsableFace, personID)
@@ -262,8 +268,17 @@ func (s Store) cache(ctx context.Context, personID string, value candidate, mode
 }
 
 func crop(ctx context.Context, pythonPath, path string, left, top, right, bottom float64) ([]byte, int, int, string, error) {
-	if pythonPath != "" {
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext != ".jpg" && ext != ".jpeg" && ext != ".png" && pythonPath != "" {
 		return cropWithPython(ctx, pythonPath, path, left, top, right, bottom)
+	}
+	return cropGo(path, left, top, right, bottom)
+}
+
+func cropGo(path string, left, top, right, bottom float64) ([]byte, int, int, string, error) {
+	orientation, err := imageOrientation(path)
+	if err != nil {
+		return nil, 0, 0, "", err
 	}
 	file, err := os.Open(path)
 	if err != nil {
@@ -274,7 +289,11 @@ func crop(ctx context.Context, pythonPath, path string, left, top, right, bottom
 	if err != nil {
 		return nil, 0, 0, "", err
 	}
-	width, height := source.Bounds().Dx(), source.Bounds().Dy()
+	rawWidth, rawHeight := source.Bounds().Dx(), source.Bounds().Dy()
+	width, height := rawWidth, rawHeight
+	if orientation >= 5 && orientation <= 8 {
+		width, height = rawHeight, rawWidth
+	}
 	if width == 0 || height == 0 {
 		return nil, 0, 0, "", fmt.Errorf("source image is empty")
 	}
@@ -333,7 +352,8 @@ func crop(ctx context.Context, pythonPath, path string, left, top, right, bottom
 		for x := 0; x < outputSize; x++ {
 			sx := minX + x*(maxX-minX)/outputSize
 			sy := minY + y*(maxY-minY)/outputSize
-			resized.Set(x, y, source.At(sx, sy))
+			rawX, rawY := orientedPixel(sx, sy, rawWidth, rawHeight, orientation)
+			resized.Set(x, y, source.At(rawX, rawY))
 		}
 	}
 	var output bytes.Buffer
@@ -341,6 +361,108 @@ func crop(ctx context.Context, pythonPath, path string, left, top, right, bottom
 		return nil, 0, 0, "", err
 	}
 	return output.Bytes(), outputSize, outputSize, "image/png", nil
+}
+
+func orientedPixel(x, y, width, height, orientation int) (int, int) {
+	switch orientation {
+	case 2:
+		return width - 1 - x, y
+	case 3:
+		return width - 1 - x, height - 1 - y
+	case 4:
+		return x, height - 1 - y
+	case 5:
+		return y, x
+	case 6:
+		return y, height - 1 - x
+	case 7:
+		return width - 1 - y, height - 1 - x
+	case 8:
+		return width - 1 - y, x
+	default:
+		return x, y
+	}
+}
+
+func imageOrientation(path string) (int, error) {
+	if ext := strings.ToLower(filepath.Ext(path)); ext != ".jpg" && ext != ".jpeg" {
+		return 1, nil
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return 1, err
+	}
+	defer file.Close()
+	var marker [2]byte
+	if _, err := io.ReadFull(file, marker[:]); err != nil || marker[0] != 0xff || marker[1] != 0xd8 {
+		return 1, nil
+	}
+	for {
+		if _, err := io.ReadFull(file, marker[:]); err != nil {
+			return 1, nil
+		}
+		for marker[0] != 0xff {
+			marker[0] = marker[1]
+			if _, err := io.ReadFull(file, marker[1:]); err != nil {
+				return 1, nil
+			}
+		}
+		if marker[1] == 0xda || marker[1] == 0xd9 {
+			return 1, nil
+		}
+		var lengthBytes [2]byte
+		if _, err := io.ReadFull(file, lengthBytes[:]); err != nil {
+			return 1, nil
+		}
+		length := int(binary.BigEndian.Uint16(lengthBytes[:])) - 2
+		if length < 0 {
+			return 1, nil
+		}
+		if marker[1] != 0xe1 {
+			if _, err := io.CopyN(io.Discard, file, int64(length)); err != nil {
+				return 1, nil
+			}
+			continue
+		}
+		segment := make([]byte, length)
+		if _, err := io.ReadFull(file, segment); err != nil {
+			return 1, nil
+		}
+		if len(segment) >= 6 && string(segment[:6]) == "Exif\x00\x00" {
+			return exifOrientation(segment[6:]), nil
+		}
+	}
+}
+
+func exifOrientation(data []byte) int {
+	if len(data) < 8 || (string(data[:2]) != "II" && string(data[:2]) != "MM") {
+		return 1
+	}
+	var order binary.ByteOrder = binary.LittleEndian
+	if string(data[:2]) == "MM" {
+		order = binary.BigEndian
+	}
+	if order.Uint16(data[2:4]) != 42 {
+		return 1
+	}
+	ifd := int(order.Uint32(data[4:8]))
+	if ifd < 0 || ifd+2 > len(data) {
+		return 1
+	}
+	count := int(order.Uint16(data[ifd : ifd+2]))
+	for index := 0; index < count; index++ {
+		entry := ifd + 2 + index*12
+		if entry+12 > len(data) {
+			return 1
+		}
+		if order.Uint16(data[entry:entry+2]) == 0x0112 && order.Uint16(data[entry+2:entry+4]) == 3 && order.Uint32(data[entry+4:entry+8]) >= 1 {
+			value := int(order.Uint16(data[entry+8 : entry+10]))
+			if value >= 1 && value <= 8 {
+				return value
+			}
+		}
+	}
+	return 1
 }
 
 func cropWithPython(ctx context.Context, pythonPath, path string, left, top, right, bottom float64) ([]byte, int, int, string, error) {

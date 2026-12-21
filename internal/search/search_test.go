@@ -110,6 +110,14 @@ func TestReviewPhotosSupportsFaceAndPersonFilters(t *testing.T) {
 	if len(result) != 1 || result[0].PathID != "p-with-face" || len(result[0].Faces) != 1 || result[0].AssignedCount != 1 || result[0].NeedsReviewCount != 0 {
 		t.Fatalf("filtered review photos = %+v", result)
 	}
+	result, err = store.ReviewPhotos(context.Background(), ReviewPhotoOptions{NameFilter: "named"})
+	if err != nil || len(result) != 1 || result[0].PathID != "p-with-face" {
+		t.Fatalf("named photo filter = %+v, error=%v", result, err)
+	}
+	result, err = store.ReviewPhotos(context.Background(), ReviewPhotoOptions{NameFilter: "unnamed"})
+	if err != nil || len(result) != 0 {
+		t.Fatalf("unnamed photo filter = %+v, error=%v", result, err)
+	}
 	result, err = store.ReviewPhotos(context.Background(), ReviewPhotoOptions{PersonQuery: "candidate-person"})
 	if err != nil || len(result) != 1 {
 		t.Fatalf("recognition-candidate person filter = %+v, error=%v", result, err)
@@ -158,5 +166,12 @@ func TestReviewPhotosSupportsFaceAndPersonFilters(t *testing.T) {
 	result, err = store.ReviewPhotos(context.Background(), ReviewPhotoOptions{FaceMode: "with"})
 	if err != nil || len(result) != 0 {
 		t.Fatalf("person don't-track face was included in the photo list = %+v, error=%v", result, err)
+	}
+	if _, err := database.Exec(`UPDATE people SET dont_track = 0 WHERE id = 'person'; UPDATE current_face_dispositions SET disposition = 'false-detection' WHERE face_id = 'face'`); err != nil {
+		t.Fatal(err)
+	}
+	result, err = store.ReviewPhotos(context.Background(), ReviewPhotoOptions{FaceMode: "with", ExcludeDontTrack: false})
+	if err != nil || len(result) != 0 {
+		t.Fatalf("false-detection face was included in the photo list = %+v, error=%v", result, err)
 	}
 }

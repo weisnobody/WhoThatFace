@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/weisnobody/whothatface/internal/id"
 	"github.com/weisnobody/whothatface/internal/recognition"
+	"github.com/weisnobody/whothatface/internal/representative"
 	"github.com/weisnobody/whothatface/internal/review"
 )
 
@@ -179,8 +181,14 @@ func (p Processor) run(ctx context.Context, scope string, faceIDs []string) (str
 			if state == review.Unknown {
 				candidatePerson = ""
 			}
-			if _, err := review.NewStore(p.db).Assign(ctx, faceID, candidatePersonOr(cluster.ProposedPersonID, state), state, review.Actor{Type: "system"}, review.Evidence{ClusteringRunID: runID, Similarity: &candidate.Similarity, Margin: &candidate.Margin, Support: &candidate.Support, Quality: &candidate.Quality, Detection: &candidate.Detection, Purity: &purity, Connectivity: &connectivity, Agreement: agreement}, "cluster-provisional"); err != nil {
+			personID := candidatePersonOr(cluster.ProposedPersonID, state)
+			if _, err := review.NewStore(p.db).Assign(ctx, faceID, personID, state, review.Actor{Type: "system"}, review.Evidence{ClusteringRunID: runID, Similarity: &candidate.Similarity, Margin: &candidate.Margin, Support: &candidate.Support, Quality: &candidate.Quality, Detection: &candidate.Detection, Purity: &purity, Connectivity: &connectivity, Agreement: agreement}, "cluster-provisional"); err != nil {
 				return "", err
+			}
+			if personID != "" {
+				if _, err := representative.NewStore(p.db).Ensure(ctx, personID); err != nil && !errors.Is(err, representative.ErrNoUsableFace) {
+					return "", err
+				}
 			}
 		}
 	}

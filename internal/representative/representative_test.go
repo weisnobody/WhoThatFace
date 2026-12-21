@@ -2,6 +2,7 @@ package representative
 
 import (
 	"context"
+	stdErrors "errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -129,5 +130,11 @@ func TestEnsureUsesReferencePriorityAndCreatesBoundedSquare(t *testing.T) {
 		if err != nil {
 			t.Fatalf("concurrent representative request failed: %v", err)
 		}
+	}
+	if err := os.Remove(photoPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewStore(database).Ensure(context.Background(), "person"); !stdErrors.Is(err, ErrNoUsableFace) {
+		t.Fatalf("missing source image error = %v, want ErrNoUsableFace", err)
 	}
 }

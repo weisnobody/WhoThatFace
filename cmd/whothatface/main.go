@@ -2120,7 +2120,7 @@ func faceCommand(ctx context.Context, application *app.App, args []string, jsonO
 	}
 	if args[0] == "list" {
 		query := `SELECT f.id, f.analysis_id, f.face_index, f.detection_confidence, f.quality, COALESCE(a.state, 'unassigned'), COALESCE(a.person_id, ''), COALESCE(NULLIF(p.name, ''), substr(p.id, -8), '')
-			FROM faces f LEFT JOIN current_face_assignments a ON a.face_id = f.id LEFT JOIN people p ON p.id = a.person_id ORDER BY f.created_at, f.id`
+			FROM faces f LEFT JOIN current_face_assignments a ON a.face_id = f.id LEFT JOIN people p ON p.id = a.person_id LEFT JOIN current_face_dispositions fd ON fd.face_id = f.id WHERE COALESCE(fd.disposition, '') <> 'false-detection' ORDER BY f.created_at, f.id`
 		query, queryArgs, err := applyPagination(query, nil, *limit, *page)
 		if err != nil {
 			return err
@@ -2196,6 +2196,11 @@ func faceCommand(ctx context.Context, application *app.App, args []string, jsonO
 		assignment, err := store.Assign(ctx, *faceID, *personID, review.AssignmentState(*state), review.Actor{Type: "user"}, review.Evidence{}, "cli")
 		if err != nil {
 			return err
+		}
+		if *personID != "" {
+			if _, representativeErr := representative.NewStoreWithPython(application.DB, application.Config.PythonPath).Ensure(ctx, *personID); representativeErr != nil && !errors.Is(representativeErr, representative.ErrNoUsableFace) {
+				return representativeErr
+			}
 		}
 		if jsonOutput {
 			return writeJSON(stdout, envelope("face assign", assignment))

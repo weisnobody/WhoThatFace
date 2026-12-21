@@ -40,8 +40,10 @@ func LoadSummary(ctx context.Context, db *sql.DB, collectionID string) (Summary,
 			JOIN analyses a ON a.asset_id = pp.asset_id
 			JOIN faces f ON f.analysis_id = a.id
 			LEFT JOIN current_face_assignments ca ON ca.face_id = f.id
+			LEFT JOIN current_face_dispositions cd ON cd.face_id = f.id
 			WHERE pp.collection_id = ? AND pp.missing_at IS NULL
 			  AND a.status IN ('completed', 'completed_with_errors')
+			  AND COALESCE(cd.disposition, '') <> 'false-detection'
 		) sf ON 1 = 1
 		WHERE c.id = ?
 		GROUP BY c.id, c.created_at`, collectionID, collectionID).

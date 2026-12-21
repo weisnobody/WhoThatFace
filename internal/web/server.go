@@ -44,6 +44,7 @@ type Server struct {
 
 type possibleCandidateView struct {
 	ID, RunID, PersonID, PersonName string
+	DontTrack                       bool
 	PipelineID, ReferenceSetVersion string
 	Rank                            int
 	Similarity, Margin              float64
@@ -56,6 +57,7 @@ type possibleCandidateView struct {
 
 type recognitionCandidateView struct {
 	PersonID, Name, Evidence string
+	DontTrack                bool
 	Similarity, Margin       float64
 	Support                  int
 	Quality, Detection       float64
@@ -63,7 +65,7 @@ type recognitionCandidateView struct {
 
 func (s *Server) latestRecognitionCandidates(ctx context.Context, faceID string) ([]recognitionCandidateView, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT rc.person_id, COALESCE(NULLIF(p.name, ''), substr(rc.person_id, -8), rc.person_id),
+		SELECT rc.person_id, COALESCE(NULLIF(p.name, ''), substr(rc.person_id, -8), rc.person_id), COALESCE(p.dont_track, 0),
 		       rc.similarity, rc.margin, rc.support_count, rc.quality, rc.detection_confidence, rc.evidence
 		FROM recognition_candidates rc LEFT JOIN people p ON p.id = rc.person_id
 		WHERE rc.face_id = ? AND rc.created_at = (SELECT MAX(created_at) FROM recognition_candidates WHERE face_id = ?)
@@ -75,7 +77,7 @@ func (s *Server) latestRecognitionCandidates(ctx context.Context, faceID string)
 	var result []recognitionCandidateView
 	for rows.Next() {
 		var candidate recognitionCandidateView
-		if err := rows.Scan(&candidate.PersonID, &candidate.Name, &candidate.Similarity, &candidate.Margin, &candidate.Support, &candidate.Quality, &candidate.Detection, &candidate.Evidence); err != nil {
+		if err := rows.Scan(&candidate.PersonID, &candidate.Name, &candidate.DontTrack, &candidate.Similarity, &candidate.Margin, &candidate.Support, &candidate.Quality, &candidate.Detection, &candidate.Evidence); err != nil {
 			return nil, err
 		}
 		result = append(result, candidate)
@@ -93,7 +95,7 @@ func renderRecognitionCandidates(candidates []recognitionCandidateView, faceID, 
 		if index > 0 {
 			body.WriteString(`<br>`)
 		}
-		name := `<a href="/review/people/` + template.HTMLEscapeString(candidate.PersonID) + `">` + template.HTMLEscapeString(candidate.Name) + `</a>`
+		name := `<a href="/review/people/` + template.HTMLEscapeString(candidate.PersonID) + `">` + personNameHTML(candidate.Name, candidate.DontTrack) + `</a>`
 		if candidate.PersonID == assignedPersonID {
 			name = `<strong>` + name + `</strong>`
 		}
@@ -126,7 +128,7 @@ func possibleSimilarityForPerson(state, assignedPersonID, personID string, candi
 func (s *Server) currentPossibleCandidates(ctx context.Context, faceID string) ([]possibleCandidateView, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT pc.id, pc.run_id, pc.person_id,
-		       COALESCE(NULLIF(p.name, ''), substr(p.id, -8), p.id),
+		       COALESCE(NULLIF(p.name, ''), substr(p.id, -8), p.id), COALESCE(p.dont_track, 0),
 		       pc.rank, pc.similarity, pc.margin, pc.support_count,
 		       pc.quality, pc.detection_confidence, pc.evidence,
 		       pc.retention_reason, pc.created_at, cr.pipeline_id,
@@ -143,7 +145,7 @@ func (s *Server) currentPossibleCandidates(ctx context.Context, faceID string) (
 	var result []possibleCandidateView
 	for rows.Next() {
 		var value possibleCandidateView
-		if err := rows.Scan(&value.ID, &value.RunID, &value.PersonID, &value.PersonName,
+		if err := rows.Scan(&value.ID, &value.RunID, &value.PersonID, &value.PersonName, &value.DontTrack,
 			&value.Rank, &value.Similarity, &value.Margin, &value.Support,
 			&value.Quality, &value.Detection, &value.Evidence,
 			&value.RetentionReason, &value.CreatedAt, &value.PipelineID,
@@ -163,7 +165,7 @@ func renderPossibleMatches(candidates []possibleCandidateView, faceID, assignedP
 	var body strings.Builder
 	body.WriteString(`<div class="person-candidates possible-candidates"><strong>Possible matches:</strong><div class="candidate-list">`)
 	for _, candidate := range candidates {
-		name := `<a href="/review/people/` + template.HTMLEscapeString(candidate.PersonID) + `">` + template.HTMLEscapeString(candidate.PersonName) + `</a>`
+		name := `<a href="/review/people/` + template.HTMLEscapeString(candidate.PersonID) + `">` + personNameHTML(candidate.PersonName, candidate.DontTrack) + `</a>`
 		if candidate.PersonID == assignedPersonID {
 			name = `<strong>` + name + `</strong>`
 		}
@@ -434,6 +436,10 @@ func (s *Server) reviewPhotos(w http.ResponseWriter, r *http.Request) {
 	} else if faceMode != "all" && faceMode != "with" && faceMode != "without" {
 		faceMode = "all"
 	}
+	nameFilter := query.Get("name")
+	if nameFilter != "named" && nameFilter != "unnamed" {
+		nameFilter = "all"
+	}
 	assignmentStates := reviewPhotoAssignmentStates(query)
 	statusFilters := query["status"]
 	validStatus := map[string]bool{"dont-track": true, "unknown": true, "possibles": true}
@@ -466,6 +472,7 @@ func (s *Server) reviewPhotos(w http.ResponseWriter, r *http.Request) {
 		StatusFilters:        filteredStatuses,
 		ExcludeDontTrack:     !containsString(filteredStatuses, "dont-track"),
 		PersonQuery:          query.Get("person"),
+		NameFilter:           nameFilter,
 		Sort:                 sortKey,
 		Desc:                 desc,
 		Limit:                perPage,
@@ -497,7 +504,7 @@ func (s *Server) reviewPhotos(w http.ResponseWriter, r *http.Request) {
 	for _, collection := range collections {
 		body.WriteString(`<option value="` + template.HTMLEscapeString(collection.ID) + `"` + selectedAttr(collection.ID, collectionID) + `>` + template.HTMLEscapeString(collection.Name) + `</option>`)
 	}
-	body.WriteString(`</select></label><label><strong>Faces</strong> <select name="faces"><option value="all"` + selectedAttr("all", faceMode) + `>All</option><option value="with"` + selectedAttr("with", faceMode) + `>With faces</option><option value="without"` + selectedAttr("without", faceMode) + `>Without faces</option></select></label><label><strong>Person</strong> <input name="person" value="` + template.HTMLEscapeString(query.Get("person")) + `" placeholder="Name or ID"></label><strong>Include:</strong>`)
+	body.WriteString(`</select></label><label><strong>Faces</strong> <select name="faces"><option value="all"` + selectedAttr("all", faceMode) + `>All</option><option value="with"` + selectedAttr("with", faceMode) + `>With faces</option><option value="without"` + selectedAttr("without", faceMode) + `>Without faces</option></select></label><label><strong>Name</strong> <select name="name"><option value="all"` + selectedAttr("all", nameFilter) + `>All</option><option value="named"` + selectedAttr("named", nameFilter) + `>With name</option><option value="unnamed"` + selectedAttr("unnamed", nameFilter) + `>Without name</option></select></label><label><strong>Person</strong> <input name="person" value="` + template.HTMLEscapeString(query.Get("person")) + `" placeholder="Name or ID"></label><strong>Include:</strong>`)
 	for _, item := range []struct{ Value, Label string }{{"dont-track", "Don't Track"}, {"unknown", "Unknown"}, {"possibles", "Possibles"}} {
 		body.WriteString(`<label><input type="checkbox" name="status" value="` + item.Value + `"` + checkedAttr(containsString(filteredStatuses, item.Value)) + `> ` + item.Label + `</label>`)
 	}
@@ -699,10 +706,14 @@ func photoPeopleTable(faces []search.ReviewPhotoFace, size string) string {
 			face := faces[index]
 			name := "Unassigned"
 			if face.PersonName != "" {
-				name = template.HTMLEscapeString(face.PersonName)
+				name = personNameHTML(face.PersonName, face.DontTrack)
 			}
 			if face.PersonID != "" {
-				name = `<a href="/review/people/` + template.HTMLEscapeString(face.PersonID) + `">` + name + `</a>`
+				displayName := face.PersonName
+				if displayName == "" {
+					displayName = "Unassigned"
+				}
+				name = personLinkHTML(face.PersonID, displayName, face.DontTrack)
 			}
 			body.WriteString(`<td>` + fmt.Sprintf("%d. %s (%s)", face.Index+1, name, template.HTMLEscapeString(shortAssignment(face.State))) + `</td>`)
 		}
@@ -723,6 +734,18 @@ func shortAssignment(state string) string {
 	default:
 		return assignmentLabel(state)
 	}
+}
+
+func personNameHTML(name string, dontTrack bool) string {
+	name = template.HTMLEscapeString(name)
+	if dontTrack {
+		return `<s class="dont-track-name">` + name + `</s>`
+	}
+	return name
+}
+
+func personLinkHTML(personID, name string, dontTrack bool) string {
+	return `<a href="/review/people/` + template.HTMLEscapeString(personID) + `">` + personNameHTML(name, dontTrack) + `</a>`
 }
 
 func copyQuery(values url.Values) url.Values {
@@ -797,6 +820,9 @@ func (s *Server) photoDetailCollections(ctx context.Context, assetID string, all
 func photoAssignedFaceCount(faces []photoDetailFace) int {
 	count := 0
 	for _, face := range faces {
+		if photoFaceNotTracked(face) {
+			continue
+		}
 		if face.State == string(review.AssignedUser) || face.State == string(review.AssignedSystem) {
 			count++
 		}
@@ -805,7 +831,26 @@ func photoAssignedFaceCount(faces []photoDetailFace) int {
 }
 
 func photoReviewFaceCount(faces []photoDetailFace) int {
-	return len(faces) - photoAssignedFaceCount(faces)
+	count := 0
+	for _, face := range faces {
+		if photoFaceNotTracked(face) {
+			continue
+		}
+		if !photoFaceAssigned(face) {
+			count++
+		}
+	}
+	return count
+}
+
+func photoVisibleFaceCount(faces []photoDetailFace) int {
+	count := 0
+	for _, face := range faces {
+		if !photoFaceNotTracked(face) {
+			count++
+		}
+	}
+	return count
 }
 
 func photoFaceAssigned(face photoDetailFace) bool {
@@ -813,13 +858,16 @@ func photoFaceAssigned(face photoDetailFace) bool {
 }
 
 func photoFaceNotTracked(face photoDetailFace) bool {
-	return face.PersonID != "" && face.DontTrack != 0
+	return face.Disposition == "dont-track" || (face.PersonID != "" && face.DontTrack != 0)
 }
 
 func photoDetailPeopleSummary(faces []photoDetailFace) string {
 	seen := map[string]bool{}
 	var parts []string
 	for _, face := range faces {
+		if photoFaceNotTracked(face) {
+			continue
+		}
 		if face.PersonID == "" || seen[face.PersonID] {
 			continue
 		}
@@ -828,7 +876,7 @@ func photoDetailPeopleSummary(faces []photoDetailFace) string {
 		if name == "" {
 			name = idSuffix(face.PersonID)
 		}
-		parts = append(parts, `<a href="/review/people/`+template.HTMLEscapeString(face.PersonID)+`">`+template.HTMLEscapeString(name)+`</a>`)
+		parts = append(parts, personLinkHTML(face.PersonID, name, face.DontTrack != 0))
 	}
 	if len(parts) == 0 {
 		return "Unassigned"
@@ -886,7 +934,7 @@ func (s *Server) reviewPhotoDetail(w http.ResponseWriter, r *http.Request, pathI
 		LEFT JOIN people p ON p.id = ca.person_id
 		LEFT JOIN current_face_dispositions cd ON cd.face_id = f.id
 		LEFT JOIN recognition_candidates rc ON rc.id = (SELECT id FROM recognition_candidates WHERE face_id = f.id ORDER BY created_at DESC, rank LIMIT 1)
-		WHERE a.asset_id = ? AND a.status IN ('completed', 'completed_with_errors')
+		WHERE a.asset_id = ? AND a.status IN ('completed', 'completed_with_errors') AND COALESCE(cd.disposition, '') <> 'false-detection'
 		ORDER BY f.face_index`, assetID)
 	if err != nil {
 		http.Error(w, "face lookup failed", http.StatusInternalServerError)
@@ -932,12 +980,12 @@ func (s *Server) reviewPhotoDetail(w http.ResponseWriter, r *http.Request, pathI
 		return
 	}
 	body := strings.Builder{}
-	body.WriteString(`<div id="photo-page" data-csrf="` + template.HTMLEscapeString(csrfCookie(r)) + `" data-photo-id="` + template.HTMLEscapeString(pathID) + `"><header class="photo-header"><h1>` + template.HTMLEscapeString(relative) + `</h1><dl class="photo-summary-table"><div><dt>Faces</dt><dd>` + fmt.Sprint(photoAssignedFaceCount(faces)) + ` / ` + fmt.Sprint(len(faces)) + `</dd></div><div><dt>People</dt><dd>` + photoDetailPeopleSummary(faces) + `</dd></div><div><dt>Collections</dt><dd>` + photoCollectionLinks(collections) + `</dd></div></dl></header><form id="photo-size-controls" method="get"><input type="hidden" name="path_id" value="` + template.HTMLEscapeString(pathID) + `"><div class="photo-size-controls"><fieldset class="photo-size"><legend>Photo size</legend>`)
+	body.WriteString(`<div id="photo-page" data-csrf="` + template.HTMLEscapeString(csrfCookie(r)) + `" data-photo-id="` + template.HTMLEscapeString(pathID) + `"><header class="photo-header"><h1>` + template.HTMLEscapeString(relative) + `</h1><dl class="photo-summary-table"><div><dt>Faces</dt><dd>` + fmt.Sprint(photoAssignedFaceCount(faces)) + ` / ` + fmt.Sprint(photoVisibleFaceCount(faces)) + `</dd></div><div><dt>People</dt><dd>` + photoDetailPeopleSummary(faces) + `</dd></div><div><dt>Collections</dt><dd>` + photoCollectionLinks(collections) + `</dd></div></dl></header><form id="photo-size-controls" method="get"><input type="hidden" name="path_id" value="` + template.HTMLEscapeString(pathID) + `"><div class="photo-size-controls"><fieldset class="photo-size"><legend>Photo size</legend>`)
 	pageSize := photoSize(r.URL.Query().Get("photo_size"))
 	for _, size := range []string{"0.25", "0.5", "1", "1.5", "2"} {
 		body.WriteString(`<label><input type="radio" name="photo_size" value="` + size + `"` + checkedAttr(size == pageSize) + `> ` + size + `</label>`)
 	}
-	body.WriteString(`</fieldset><button>Apply</button></div></form><p class="photo-path-summary">Faces needing review: ` + fmt.Sprint(photoReviewFaceCount(faces)) + ` / ` + fmt.Sprint(len(faces)) + `</p><div class="photo-detail photo-size-` + strings.ReplaceAll(pageSize, ".", "-") + `"><img src="/api/photos/` + template.HTMLEscapeString(pathID) + `" alt="` + template.HTMLEscapeString(relative) + `"><div class="photo-boxes">`)
+	body.WriteString(`</fieldset><button>Apply</button></div></form><p class="photo-path-summary">Faces needing review: ` + fmt.Sprint(photoReviewFaceCount(faces)) + ` / ` + fmt.Sprint(photoVisibleFaceCount(faces)) + `</p><div class="photo-detail photo-size-` + strings.ReplaceAll(pageSize, ".", "-") + `"><img src="/api/photos/` + template.HTMLEscapeString(pathID) + `" alt="` + template.HTMLEscapeString(relative) + `"><div class="photo-boxes">`)
 	for _, value := range faces {
 		body.WriteString(fmt.Sprintf(`<span class="photo-box %s" style="left:%s%%;top:%s%%;width:%s%%;height:%s%%"></span><span class="photo-face-number" style="left:%s%%;top:%s%%">%d</span>`, faceStatusColorClass(value.State, value.Reference), percent(value.Left, width), percent(value.Top, height), percent(value.Right-value.Left, width), percent(value.Bottom-value.Top, height), percent(value.Right, width), percent(value.Top, height), value.Index+1))
 	}
@@ -983,9 +1031,9 @@ func (s *Server) reviewPhotoDetail(w http.ResponseWriter, r *http.Request, pathI
 		body.WriteString(`<article class="` + cardClass + `" data-face-id="` + template.HTMLEscapeString(value.ID) + `" data-face-state="` + template.HTMLEscapeString(value.State) + `" data-face-person-id="` + template.HTMLEscapeString(value.PersonID) + `"><div class="photo-face-heading"><strong>Face ` + fmt.Sprint(value.Index+1) + `:</strong> `)
 		if value.PersonID != "" && value.Person != "" {
 			body.WriteString(`<img loading="lazy" class="assigned-face-person-image" alt="" src="/api/people/` + template.HTMLEscapeString(value.PersonID) + `/representative"> `)
-			body.WriteString(`<a href="/review/people/` + template.HTMLEscapeString(value.PersonID) + `">` + template.HTMLEscapeString(personName) + `</a>`)
+			body.WriteString(`<a href="/review/people/` + template.HTMLEscapeString(value.PersonID) + `">` + personNameHTML(personName, value.DontTrack != 0) + `</a>`)
 		} else {
-			body.WriteString(template.HTMLEscapeString(personName))
+			body.WriteString(personNameHTML(personName, value.DontTrack != 0))
 		}
 		body.WriteString(` [` + template.HTMLEscapeString(shortAssignment(value.State)) + `]</div>`)
 		if len(value.PossibleCandidates) > 0 {
@@ -1007,12 +1055,14 @@ func (s *Server) reviewPhotoDetail(w http.ResponseWriter, r *http.Request, pathI
 			body.WriteString(`<div class="photo-actions"><button type="button" data-action="unknown" data-face-id="` + template.HTMLEscapeString(value.ID) + `">Unknown</button><button type="button" data-action="ambiguous" data-face-id="` + template.HTMLEscapeString(value.ID) + `">Ambiguous</button><button type="button" data-action="disposition" data-disposition="incorrect-assignment" data-face-id="` + template.HTMLEscapeString(value.ID) + `">Incorrect</button><button type="button" data-action="disposition" data-disposition="false-detection" data-face-id="` + template.HTMLEscapeString(value.ID) + `">No Face</button>`)
 			if value.PersonID != "" {
 				body.WriteString(`<button type="button" data-action="person-dont-track" data-person-id="` + template.HTMLEscapeString(value.PersonID) + `">Don't Track</button>`)
+			} else {
+				body.WriteString(`<button type="button" data-action="face-dont-track" data-face-id="` + template.HTMLEscapeString(value.ID) + `">Don't Track</button>`)
 			}
 			body.WriteString(`<input class="person-select-filter" data-person-filter="photo-assignment-options-` + template.HTMLEscapeString(value.ID) + `" value="` + template.HTMLEscapeString(value.Person) + `" placeholder="Type to filter people"><select class="photo-person-select" id="photo-assignment-options-` + template.HTMLEscapeString(value.ID) + `" data-assignment-person="` + template.HTMLEscapeString(value.ID) + `"><option value="" data-person-name="unknown">Unknown</option><option value="__ambiguous__" data-person-name="ambiguous">Ambiguous</option>`)
 			for _, person := range people {
 				body.WriteString(`<option value="` + template.HTMLEscapeString(person.ID) + `" data-person-name="` + template.HTMLEscapeString(person.Name) + `"` + selectedAttr(person.ID, value.PersonID) + `>` + template.HTMLEscapeString(person.Name) + `</option>`)
 			}
-			body.WriteString(`</select><button type="button" data-action="assign" data-face-id="` + template.HTMLEscapeString(value.ID) + `">Save</button>`)
+			body.WriteString(`</select><label><input type="checkbox" class="provisional-assignment" data-provisional-face="` + template.HTMLEscapeString(value.ID) + `"> Prov</label><button type="button" data-action="assign" data-face-id="` + template.HTMLEscapeString(value.ID) + `">Save</button>`)
 			body.WriteString(`</div>`)
 		}
 		body.WriteString(`</article>`)
@@ -1032,9 +1082,9 @@ func (s *Server) reviewPhotoDetail(w http.ResponseWriter, r *http.Request, pathI
 			body.WriteString(`<div class="assigned-face-line" data-face-state="` + template.HTMLEscapeString(value.State) + `" data-face-person-id="` + template.HTMLEscapeString(value.PersonID) + `"><strong>Face ` + fmt.Sprint(value.Index+1) + `:</strong> `)
 			if value.PersonID != "" && value.Person != "" {
 				body.WriteString(`<img loading="lazy" class="assigned-face-person-image" alt="" src="/api/people/` + template.HTMLEscapeString(value.PersonID) + `/representative"> `)
-				body.WriteString(`<a href="/review/people/` + template.HTMLEscapeString(value.PersonID) + `">` + template.HTMLEscapeString(value.Person) + `</a>`)
+				body.WriteString(`<a href="/review/people/` + template.HTMLEscapeString(value.PersonID) + `">` + personNameHTML(value.Person, value.DontTrack != 0) + `</a>`)
 			} else {
-				body.WriteString(template.HTMLEscapeString(value.Person))
+				body.WriteString(personNameHTML(value.Person, value.DontTrack != 0))
 			}
 			body.WriteString(` [` + template.HTMLEscapeString(shortAssignment(value.State)) + `]</div>`)
 		}
@@ -1052,23 +1102,23 @@ func (s *Server) reviewPhotoDetail(w http.ResponseWriter, r *http.Request, pathI
 			body.WriteString(`<div class="assigned-face-line" data-face-state="` + template.HTMLEscapeString(value.State) + `" data-face-person-id="` + template.HTMLEscapeString(value.PersonID) + `"><strong>Face ` + fmt.Sprint(value.Index+1) + `:</strong> `)
 			if value.PersonID != "" && value.Person != "" {
 				body.WriteString(`<img loading="lazy" class="assigned-face-person-image" alt="" src="/api/people/` + template.HTMLEscapeString(value.PersonID) + `/representative"> `)
-				body.WriteString(`<a href="/review/people/` + template.HTMLEscapeString(value.PersonID) + `">` + template.HTMLEscapeString(value.Person) + `</a>`)
+				body.WriteString(`<a href="/review/people/` + template.HTMLEscapeString(value.PersonID) + `">` + personNameHTML(value.Person, value.DontTrack != 0) + `</a>`)
 			} else {
-				body.WriteString(template.HTMLEscapeString(value.Person))
+				body.WriteString(personNameHTML(value.Person, value.DontTrack != 0))
 			}
 			body.WriteString(` [` + template.HTMLEscapeString(shortAssignment(value.State)) + `]</div>`)
 		}
 		body.WriteString(`</article>`)
 	}
 	if account.Role != auth.Viewer {
-		body.WriteString(`<form id="photo-bulk-dont-track" class="photo-bulk-actions"><label><input type="checkbox" id="photo-bulk-confirm"> Bulk Action</label><label>Assignment <select id="photo-bulk-assignment"><option value="provisional" selected>Provisional</option><option value="assigned-user">User</option><option value="assigned-system">System</option><option value="other">Other</option></select></label><button type="button" data-action="bulk-dont-track">Don't Track</button></form>`)
+		body.WriteString(`<form id="photo-bulk-dont-track" class="photo-bulk-actions"><label><input type="checkbox" id="photo-bulk-confirm"> Bulk Action</label><label>Assignment <select id="photo-bulk-assignment"><option value="unassigned">Unassigned</option><option value="provisional-unassigned">Prov &amp; Unassigned</option><option value="provisional" selected>Provisional</option><option value="assigned-user">User</option><option value="assigned-system">System</option><option value="other">Other</option></select></label><button type="button" data-action="bulk-dont-track">Don't Track</button></form>`)
 	}
 	body.WriteString(`</div></div>`)
 	if account.Role != auth.Viewer {
 		body.WriteString(`<script src="/static/photo.js" defer></script>`)
 	}
 	pageStyle := template.CSS(`#photo-page{max-width:100%}.photo-header{display:block;position:sticky;top:0;z-index:10;background:#fff;padding:4px 0}.photo-header h1{margin:.15rem 0;overflow-wrap:anywhere}.photo-summary-table{display:flex;flex-wrap:wrap;gap:12px;margin:10px 0 0}.photo-summary-table>div{min-width:7rem}.photo-summary-table dt{font-size:.8em;color:#555}.photo-summary-table dd{margin:2px 0 0;font-weight:600}.photo-summary-table a{font-weight:600}.photo-path-summary{margin:.5rem 0}.photo-size-controls{display:flex;align-items:center;gap:.75rem;max-width:840px}.photo-size-controls button{margin-left:auto}.photo-detail{position:relative;display:inline-block;max-width:100%}.photo-detail>img{display:block;width:auto;max-width:min(420px,90vw);max-height:70vh}.photo-detail.photo-size-0-25>img{max-width:min(105px,90vw);max-height:17.5vh}.photo-detail.photo-size-0-5>img{max-width:min(210px,90vw);max-height:35vh}.photo-detail.photo-size-1>img{max-width:min(420px,90vw);max-height:70vh}.photo-detail.photo-size-1-5>img{max-width:min(630px,90vw);max-height:90vh}.photo-detail.photo-size-2>img{max-width:min(840px,100vw);max-height:100vh}.photo-boxes{position:absolute;inset:0}.photo-box{position:absolute;border:2px solid #f00;background:rgba(204,0,0,.15);pointer-events:none}.photo-face-number{position:absolute;transform:translateX:.15rem);color:#900;font-size:.8rem;line-height:1;pointer-events:none}.photo-face-grid{display:flex;flex-wrap:wrap;gap:18px;margin-top:18px}.photo-face{width:min(420px,45vw);border:2px solid #c62828;padding:10px}.photo-face.provisional{border-color:#d6a800}.photo-face.needs-attention{border-color:#c62828}.photo-face-heading{font-size:1rem;line-height:1.35}.photo-face .candidate-list,.photo-face .person-candidates{font-size:.9em;line-height:1.35;margin-top:6px}.photo-cluster{margin:.5rem 0}.photo-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}.photo-actions select{max-width:100%}.photo-actions .person-select-filter{min-width:10rem}.photo-size{border:0;padding:0;margin:.5rem 0;display:flex;gap:.35rem;align-items:center}.assigned-group{border-color:#0a2}.assigned-face-line{padding:.35rem 0;border-top:1px solid #ddd}.assigned-face-line:first-of-type{border-top:0}@media(max-width:600px){.photo-face{width:100%}}`)
-	pageStyle = template.CSS(string(pageStyle) + `.photo-size-controls{gap:.35rem}.photo-size-controls button{margin-left:.25rem}.photo-face-number{transform:translateX(.35rem);color:#f00;font-weight:700}.assigned-face-line{display:flex;align-items:center;gap:.35rem}.assigned-face-person-image{max-height:32px;width:auto;border-radius:4px;vertical-align:middle}`)
+	pageStyle = template.CSS(string(pageStyle) + `.photo-size-controls{gap:.35rem}.photo-size-controls button{margin-left:.25rem}.photo-face-number{transform:translateX(.35rem);color:#f00;font-weight:700}.assigned-face-line{display:flex;align-items:center;gap:.35rem}.assigned-face-person-image{max-height:32px;width:auto;border-radius:4px;vertical-align:middle}.photo-actions .person-select-filter{width:5rem;min-width:5rem}`)
 	pageStyle = template.CSS(string(pageStyle) + `.photo-bulk-actions{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin-top:18px}`)
 	pageStyle = template.CSS(string(pageStyle) + `.photo-box{border-color:#D0021B;background:rgba(208,2,27,.15)}.photo-box.reference{border-color:#50E3C2;background:rgba(80,227,194,.15)}.photo-box.assigned{border-color:#7ED321;background:rgba(126,211,33,.15)}.photo-box.provisional{border-color:#F8E71C;background:rgba(248,231,28,.15)}.photo-face{border-color:#D0021B}.photo-face.provisional{border-color:#F8E71C}.photo-face.needs-attention{border-color:#D0021B}.assigned-group{border-color:#7ED321}.not-tracked-group{border-color:#888}`)
 	s.render(w, map[string]any{"Title": relative, "Account": account, "Breadcrumb": template.HTML(`<a href="/review/photos">Photos</a>`), "Body": template.HTML(body.String()), "PageStyle": pageStyle})
@@ -1142,8 +1192,8 @@ func (s *Server) reviewPeople(w http.ResponseWriter, r *http.Request) {
 		view = "all"
 	}
 	includeNoFaces := query.Get("include_no_faces") == "true"
-	possibleCount := `(SELECT COUNT(DISTINCT pc.face_id) FROM possible_face_candidates pc WHERE pc.person_id = p.id AND pc.is_current = 1)`
-	clusterCount := `(SELECT COUNT(DISTINCT c.id) FROM clusters c JOIN clustering_runs cr ON cr.id = c.clustering_run_id WHERE cr.status = 'active' AND (c.proposed_person_id = p.id OR EXISTS (SELECT 1 FROM cluster_memberships cm JOIN current_face_assignments cca ON cca.face_id = cm.face_id WHERE cm.cluster_id = c.id AND cca.person_id = p.id)))`
+	possibleCount := `(SELECT COUNT(DISTINCT pc.face_id) FROM possible_face_candidates pc WHERE pc.person_id = p.id AND pc.is_current = 1 AND NOT EXISTS (SELECT 1 FROM current_face_dispositions pcd WHERE pcd.face_id = pc.face_id AND pcd.disposition = 'false-detection'))`
+	clusterCount := `(SELECT COUNT(DISTINCT c.id) FROM clusters c JOIN clustering_runs cr ON cr.id = c.clustering_run_id WHERE cr.status = 'active' AND (c.proposed_person_id = p.id OR EXISTS (SELECT 1 FROM cluster_memberships cm JOIN current_face_assignments cca ON cca.face_id = cm.face_id WHERE cm.cluster_id = c.id AND cca.person_id = p.id AND NOT EXISTS (SELECT 1 FROM current_face_dispositions cfd WHERE cfd.face_id = cm.face_id AND cfd.disposition = 'false-detection'))))`
 	var possibleArgs []any
 	if visibleCollectionIDs != nil {
 		placeholders := make([]string, len(visibleCollectionIDs))
@@ -1151,20 +1201,21 @@ func (s *Server) reviewPeople(w http.ResponseWriter, r *http.Request) {
 			placeholders[i] = "?"
 			possibleArgs = append(possibleArgs, visibleCollectionIDs[i])
 		}
-		possibleCount = `(SELECT COUNT(DISTINCT pc.face_id) FROM possible_face_candidates pc JOIN faces pcf ON pcf.id = pc.face_id JOIN analyses pca ON pca.id = pcf.analysis_id JOIN photo_paths pcp ON pcp.asset_id = pca.asset_id WHERE pc.person_id = p.id AND pc.is_current = 1 AND pcp.collection_id IN (` + strings.Join(placeholders, ",") + `))`
+		possibleCount = `(SELECT COUNT(DISTINCT pc.face_id) FROM possible_face_candidates pc JOIN faces pcf ON pcf.id = pc.face_id JOIN analyses pca ON pca.id = pcf.analysis_id JOIN photo_paths pcp ON pcp.asset_id = pca.asset_id WHERE pc.person_id = p.id AND pc.is_current = 1 AND NOT EXISTS (SELECT 1 FROM current_face_dispositions pcd WHERE pcd.face_id = pc.face_id AND pcd.disposition = 'false-detection') AND pcp.collection_id IN (` + strings.Join(placeholders, ",") + `))`
 	}
 	peopleQuery := `SELECT p.id, COALESCE(NULLIF(p.name, ''), substr(p.id, -8)),
 		CASE WHEN p.name IS NOT NULL AND trim(p.name) <> '' THEN 1 ELSE 0 END, p.dont_track,
-		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND p.dont_track = 0 THEN ca.face_id END),
-		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND p.dont_track = 0 AND ca.state = 'assigned-user' THEN ca.face_id END),
-		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND p.dont_track = 0 AND ca.state = 'assigned-system' THEN ca.face_id END),
-		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND p.dont_track = 0 AND ca.state = 'provisional' THEN ca.face_id END),
-		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND p.dont_track = 0 AND cfr.reference = 1 THEN ca.face_id END),
-		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND p.dont_track = 0 AND rr.is_current = 1 THEN ca.face_id END),
+		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND p.dont_track = 0 AND COALESCE(fd.disposition, '') <> 'false-detection' THEN ca.face_id END),
+		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND p.dont_track = 0 AND COALESCE(fd.disposition, '') <> 'false-detection' AND ca.state = 'assigned-user' THEN ca.face_id END),
+		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND p.dont_track = 0 AND COALESCE(fd.disposition, '') <> 'false-detection' AND ca.state = 'assigned-system' THEN ca.face_id END),
+		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND p.dont_track = 0 AND COALESCE(fd.disposition, '') <> 'false-detection' AND ca.state = 'provisional' THEN ca.face_id END),
+		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND p.dont_track = 0 AND COALESCE(fd.disposition, '') <> 'false-detection' AND cfr.reference = 1 THEN ca.face_id END),
+		COUNT(DISTINCT CASE WHEN pp.missing_at IS NULL AND p.dont_track = 0 AND COALESCE(fd.disposition, '') <> 'false-detection' AND rr.is_current = 1 THEN ca.face_id END),
 		` + clusterCount + `,
 		` + possibleCount + `
 		FROM people p
 		LEFT JOIN current_face_assignments ca ON ca.person_id = p.id
+		LEFT JOIN current_face_dispositions fd ON fd.face_id = ca.face_id
 		LEFT JOIN faces f ON f.id = ca.face_id
 		LEFT JOIN analyses a ON a.id = f.analysis_id
 		LEFT JOIN photo_assets pa ON pa.id = a.asset_id
@@ -1388,7 +1439,7 @@ func (s *Server) reviewPeople(w http.ResponseWriter, r *http.Request) {
 		if person.Possibles > 0 {
 			possible = `<a href="/review/photos?candidate_person=` + template.HTMLEscapeString(person.ID) + `">` + fmt.Sprint(person.Possibles) + `</a>`
 		}
-		body.WriteString(`<tr><td><img loading="lazy" class="assigned-face-person-image" alt="" src="/api/people/` + template.HTMLEscapeString(person.ID) + `/representative"> <a href="/review/people/` + template.HTMLEscapeString(person.ID) + `">` + template.HTMLEscapeString(person.Name) + `</a></td><td>` + fmt.Sprint(person.Faces) + `</td><td>` + fmt.Sprint(person.User) + `</td><td>` + fmt.Sprint(person.System) + `</td><td>` + fmt.Sprint(person.Provisional) + `</td><td>` + fmt.Sprint(person.Clusters) + `</td><td>` + fmt.Sprint(person.References) + `</td><td>` + fmt.Sprint(person.Recommended) + `</td><td>` + dontTrack + `</td><td>` + possible + `</td></tr>`)
+		body.WriteString(`<tr><td><img loading="lazy" class="assigned-face-person-image" alt="" src="/api/people/` + template.HTMLEscapeString(person.ID) + `/representative"> ` + personLinkHTML(person.ID, person.Name, person.DontTrack != 0) + `</td><td>` + fmt.Sprint(person.Faces) + `</td><td>` + fmt.Sprint(person.User) + `</td><td>` + fmt.Sprint(person.System) + `</td><td>` + fmt.Sprint(person.Provisional) + `</td><td>` + fmt.Sprint(person.Clusters) + `</td><td>` + fmt.Sprint(person.References) + `</td><td>` + fmt.Sprint(person.Recommended) + `</td><td>` + dontTrack + `</td><td>` + possible + `</td></tr>`)
 	}
 	body.WriteString(`</table>`)
 	renderPager()
@@ -1499,12 +1550,12 @@ func (s *Server) reviewPerson(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if allowed != nil && len(allowed) == 0 {
-		s.render(w, map[string]any{"Title": personName, "Account": account, "Breadcrumb": template.HTML(`<a href="/review/people">People</a>`), "Body": template.HTML(`<h1>` + template.HTMLEscapeString(personName) + `</h1><p>No collections are assigned to this account.</p>`)})
+		s.render(w, map[string]any{"Title": personName, "Account": account, "Breadcrumb": template.HTML(`<a href="/review/people">People</a>`), "Body": template.HTML(`<h1>` + personNameHTML(personName, personDontTrack != 0) + `</h1><p>No collections are assigned to this account.</p>`)})
 		return
 	}
 	query := `SELECT f.id, pp.id, pp.relative_path, COALESCE(col.name, ''), COALESCE(a.source_width, pa.width, 0), COALESCE(a.source_height, pa.height, 0),
 		f.box_left, f.box_top, f.box_right, f.box_bottom, COALESCE(f.quality, 0), COALESCE(f.detection_confidence, 0),
-		CASE WHEN ae.reason = 'cluster-provisional' AND COALESCE(ae.support_count, 0) = 0 AND COALESCE(ae.quality, 0) = 0 AND COALESCE(ae.detection_confidence, 0) = 0 AND ae.agreement IS NULL THEN NULL ELSE ae.similarity END, COALESCE(ca.state, 'unassigned'), COALESCE(ca.person_id, ''), COALESCE(NULLIF(ca_person.name, ''), substr(ca.person_id, -8), ''), COALESCE(cfr.reference, 0)
+		CASE WHEN ae.reason = 'cluster-provisional' AND COALESCE(ae.support_count, 0) = 0 AND COALESCE(ae.quality, 0) = 0 AND COALESCE(ae.detection_confidence, 0) = 0 AND ae.agreement IS NULL THEN NULL ELSE ae.similarity END, COALESCE(ca.state, 'unassigned'), COALESCE(ca.person_id, ''), COALESCE(NULLIF(ca_person.name, ''), substr(ca.person_id, -8), ''), COALESCE(ca_person.dont_track, 0), COALESCE(cfr.reference, 0)
 		FROM faces f JOIN analyses a ON a.id = f.analysis_id
 		JOIN photo_assets pa ON pa.id = a.asset_id JOIN photo_paths pp ON pp.asset_id = pa.id
 		JOIN collections col ON col.id = pp.collection_id
@@ -1515,7 +1566,7 @@ func (s *Server) reviewPerson(w http.ResponseWriter, r *http.Request) {
 		WHERE (ca.person_id = ? OR (ca.state IN ('unknown', 'provisional') AND EXISTS (
 			SELECT 1 FROM possible_face_candidates pc_scope
 			WHERE pc_scope.face_id = f.id AND pc_scope.person_id = ? AND pc_scope.is_current = 1
-		))) AND pp.missing_at IS NULL`
+		))) AND pp.missing_at IS NULL AND NOT EXISTS (SELECT 1 FROM current_face_dispositions ignored_face WHERE ignored_face.face_id = f.id AND ignored_face.disposition = 'false-detection')`
 	args := []any{personID, personID, personID}
 	if allowed != nil {
 		query += ` AND pp.collection_id IN (` + strings.TrimRight(strings.Repeat("?,", len(allowed)), ",") + `)`
@@ -1546,6 +1597,7 @@ func (s *Server) reviewPerson(w http.ResponseWriter, r *http.Request) {
 		ConfidenceAvailable                      bool
 		State, PersonID                          string
 		AssignedPersonName                       string
+		AssignedPersonDontTrack                  int
 		Reference                                bool
 		Recommended                              bool
 		RecommendationPriority                   int
@@ -1563,7 +1615,7 @@ func (s *Server) reviewPerson(w http.ResponseWriter, r *http.Request) {
 		var face personFace
 		var reference, representativeFace int
 		var confidence sql.NullFloat64
-		if err := rows.Scan(&face.FaceID, &face.PathID, &face.RelativePath, &face.Collection, &face.Width, &face.Height, &face.Left, &face.Top, &face.Right, &face.Bottom, &face.Quality, &face.Detection, &confidence, &face.State, &face.PersonID, &face.AssignedPersonName, &reference); err != nil {
+		if err := rows.Scan(&face.FaceID, &face.PathID, &face.RelativePath, &face.Collection, &face.Width, &face.Height, &face.Left, &face.Top, &face.Right, &face.Bottom, &face.Quality, &face.Detection, &confidence, &face.State, &face.PersonID, &face.AssignedPersonName, &face.AssignedPersonDontTrack, &reference); err != nil {
 			http.Error(w, "person faces lookup failed", http.StatusInternalServerError)
 			return
 		}
@@ -1596,12 +1648,12 @@ func (s *Server) reviewPerson(w http.ResponseWriter, r *http.Request) {
 		if !foundCurrent && face.PersonID != "" {
 			var candidate recognitionCandidateView
 			if err := s.db.QueryRowContext(r.Context(), `
-				SELECT rc.person_id, COALESCE(NULLIF(p.name, ''), substr(rc.person_id, -8), rc.person_id),
+				SELECT rc.person_id, COALESCE(NULLIF(p.name, ''), substr(rc.person_id, -8), rc.person_id), COALESCE(p.dont_track, 0),
 				       rc.similarity, rc.margin, rc.support_count, rc.quality, rc.detection_confidence, rc.evidence
 				FROM recognition_candidates rc LEFT JOIN people p ON p.id = rc.person_id
 				WHERE rc.face_id = ? AND rc.person_id = ?
 				ORDER BY rc.created_at DESC, rc.rank LIMIT 1`, face.FaceID, face.PersonID).
-				Scan(&candidate.PersonID, &candidate.Name, &candidate.Similarity, &candidate.Margin, &candidate.Support, &candidate.Quality, &candidate.Detection, &candidate.Evidence); err == nil {
+				Scan(&candidate.PersonID, &candidate.Name, &candidate.DontTrack, &candidate.Similarity, &candidate.Margin, &candidate.Support, &candidate.Quality, &candidate.Detection, &candidate.Evidence); err == nil {
 				face.Candidates = append([]recognitionCandidateView{candidate}, face.Candidates[:min(4, len(face.Candidates))]...)
 			}
 		}
@@ -1997,7 +2049,8 @@ func (s *Server) reviewPerson(w http.ResponseWriter, r *http.Request) {
 .person-actions{display:flex;justify-content:space-between;align-items:center;margin-top:8px}
 .person-dispositions{display:flex;gap:20px}
 .person-assignment{display:flex;justify-content:flex-end;gap:6px;margin-top:8px}
-.person-assignment select{min-width:10rem}`)
+.person-assignment select{min-width:10rem}.person-assignment .person-select-filter{width:5rem;min-width:5rem}`)
+	pageStyle = template.CSS(string(pageStyle) + `.person-assignment .person-select-filter{width:5rem;min-width:5rem}`)
 	peopleQuery := `SELECT id, COALESCE(NULLIF(name, ''), substr(id, -8), id) FROM people`
 	peopleArgs := []any{}
 	if allowed != nil {
@@ -2054,7 +2107,7 @@ func (s *Server) reviewPerson(w http.ResponseWriter, r *http.Request) {
 	if clusterSummaryText == "" {
 		clusterSummaryText = "—"
 	}
-	body.WriteString(`<div id="person-page" data-person-id="` + template.HTMLEscapeString(personID) + `" data-person-name="` + template.HTMLEscapeString(personName) + `" data-csrf="` + template.HTMLEscapeString(csrfCookie(r)) + `" class="person-header"><div class="person-heading"><img loading="lazy" width="96" height="96" alt="Representative image" src="/api/people/` + template.HTMLEscapeString(personID) + `/representative"><div><h1>` + template.HTMLEscapeString(personName) + `</h1><dl class="person-summary-table"><div><dt>Faces</dt><dd>` + fmt.Sprint(shownFaceCount) + ` / ` + fmt.Sprint(totalFaceCount) + `</dd></div><div><dt>Possibles</dt><dd>` + fmt.Sprint(shownPossibleFaceCount) + ` / ` + fmt.Sprint(totalPossibleFaceCount) + `</dd></div><div><dt>References</dt><dd>` + fmt.Sprint(referenceCount) + `</dd></div><div><dt>Clusters</dt><dd>` + clusterSummaryText + `</dd></div><div><dt>Similarity</dt><dd>` + minConfidenceText + ` - ` + maxConfidenceText + `</dd></div><div><dt>Cluster Min/Max</dt><dd>` + minConsistencyText + ` - ` + maxConsistencyText + `</dd></div></dl></div></div><form id="rename-person" class="person-name-form">` + dontTrackButton + `<input name="name" value="` + template.HTMLEscapeString(personName) + `" required><button>Rename</button>` + recommendButton + reprocessButton + referenceWarning + `</form></div>`)
+	body.WriteString(`<div id="person-page" data-person-id="` + template.HTMLEscapeString(personID) + `" data-person-name="` + template.HTMLEscapeString(personName) + `" data-csrf="` + template.HTMLEscapeString(csrfCookie(r)) + `" class="person-header"><div class="person-heading"><img loading="lazy" width="96" height="96" alt="Representative image" src="/api/people/` + template.HTMLEscapeString(personID) + `/representative"><div><h1>` + personNameHTML(personName, personDontTrack != 0) + `</h1><dl class="person-summary-table"><div><dt>Faces</dt><dd>` + fmt.Sprint(shownFaceCount) + ` / ` + fmt.Sprint(totalFaceCount) + `</dd></div><div><dt>Possibles</dt><dd>` + fmt.Sprint(shownPossibleFaceCount) + ` / ` + fmt.Sprint(totalPossibleFaceCount) + `</dd></div><div><dt>References</dt><dd>` + fmt.Sprint(referenceCount) + `</dd></div><div><dt>Clusters</dt><dd>` + clusterSummaryText + `</dd></div><div><dt>Similarity</dt><dd>` + minConfidenceText + ` - ` + maxConfidenceText + `</dd></div><div><dt>Cluster Min/Max</dt><dd>` + minConsistencyText + ` - ` + maxConsistencyText + `</dd></div></dl></div></div><form id="rename-person" class="person-name-form">` + dontTrackButton + `<input name="name" value="` + template.HTMLEscapeString(personName) + `" required><button>Rename</button>` + recommendButton + reprocessButton + referenceWarning + `</form></div>`)
 	body.WriteString(`<form method="get" class="person-page-controls"><label><strong>Filter:</strong> <select name="state"><option value="">All faces</option>`)
 	for _, state := range []string{"provisional", "assigned-user", "assigned-system", "unknown", "ambiguous", "unassigned"} {
 		body.WriteString(`<option value="` + state + `"` + selectedAttr(state, faceFilter) + `>` + state + `</option>`)
@@ -2109,7 +2162,7 @@ func (s *Server) reviewPerson(w http.ResponseWriter, r *http.Request) {
 		confidence := formatScoreUnavailable(face.Confidence, face.ConfidenceAvailable)
 		assignment := template.HTMLEscapeString(assignmentLabel(face.State))
 		if face.PossibleForPerson && face.PersonID != "" && face.PersonID != personID {
-			assignment += ` (<a href="/review/people/` + template.HTMLEscapeString(face.PersonID) + `">` + template.HTMLEscapeString(face.AssignedPersonName) + `</a>)`
+			assignment += ` (` + personLinkHTML(face.PersonID, face.AssignedPersonName, face.AssignedPersonDontTrack != 0) + `)`
 		}
 		body.WriteString(`<div class="person-metadata"><strong>` + assignment + `:</strong> <strong>C:</strong> ` + confidence + ` Q: ` + formatScore(face.Quality) + `% D: ` + formatScore(face.Detection) + `%`)
 		if face.Recommended {
@@ -2162,7 +2215,7 @@ func (s *Server) reviewPerson(w http.ResponseWriter, r *http.Request) {
 				}
 				body.WriteString(`<option value="` + template.HTMLEscapeString(option.ID) + `" data-person-name="` + template.HTMLEscapeString(option.Name) + `"` + selected + `>` + template.HTMLEscapeString(option.Name) + `</option>`)
 			}
-			body.WriteString(`</select><button type="button" data-action="assign" data-face-id="` + template.HTMLEscapeString(face.FaceID) + `">Save</button></div>`)
+			body.WriteString(`</select><label><input type="checkbox" class="provisional-assignment" data-provisional-face="` + template.HTMLEscapeString(face.FaceID) + `"> Prov</label><button type="button" data-action="assign" data-face-id="` + template.HTMLEscapeString(face.FaceID) + `">Save</button></div>`)
 		}
 		body.WriteString(`</article>`)
 	}
@@ -2531,7 +2584,8 @@ func (s *Server) personScript(w http.ResponseWriter, _ *http.Request) {
     button.onclick = () => {
       const faceID = button.dataset.faceId;
       const person = personID(document.querySelector('[data-assignment-person="' + CSS.escape(faceID) + '"]'));
-      const payload = {person_id: person, state: 'assigned-user'};
+      const provisional = document.querySelector('[data-provisional-face="' + CSS.escape(faceID) + '"]');
+      const payload = {person_id: person, state: provisional && provisional.checked ? 'provisional' : 'assigned-user'};
       if (person === '__ambiguous__') { payload.person_id = ''; payload.state = 'ambiguous'; }
       if (!person) { payload.state = 'unknown'; }
       send(faceID, '/api/faces/' + encodeURIComponent(faceID) + '/assignment', payload);
@@ -2625,8 +2679,10 @@ func (s *Server) photoScript(w http.ResponseWriter, _ *http.Request) {
   });
   document.querySelectorAll('[data-action="assign"]').forEach((button) => {
     button.onclick = () => {
-      const person = document.querySelector('[data-assignment-person="' + CSS.escape(button.dataset.faceId) + '"]').value;
-      const state = person === '__ambiguous__' ? 'ambiguous' : (person ? 'assigned-user' : 'unknown');
+      const faceID = button.dataset.faceId;
+      const person = document.querySelector('[data-assignment-person="' + CSS.escape(faceID) + '"]').value;
+      const provisional = document.querySelector('[data-provisional-face="' + CSS.escape(faceID) + '"]');
+      const state = person === '__ambiguous__' ? 'ambiguous' : (person ? (provisional && provisional.checked ? 'provisional' : 'assigned-user') : 'unknown');
       send(button.dataset.faceId, '/api/faces/' + encodeURIComponent(button.dataset.faceId) + '/assignment', {person_id:person === '__ambiguous__' ? '' : person, state:state});
     };
   });
@@ -2654,6 +2710,12 @@ func (s *Server) photoScript(w http.ResponseWriter, _ *http.Request) {
   document.querySelectorAll('[data-action="disposition"]').forEach((button) => {
     button.onclick = () => send(button.dataset.faceId, '/api/faces/' + encodeURIComponent(button.dataset.faceId) + '/disposition', {disposition:button.dataset.disposition, active:true});
   });
+  document.querySelectorAll('[data-action="face-dont-track"]').forEach((button) => {
+    button.onclick = () => {
+      if (!confirm("Don't track this face?")) return;
+      send(button.dataset.faceId, '/api/faces/' + encodeURIComponent(button.dataset.faceId) + '/disposition', {disposition:'dont-track', active:true});
+    };
+  });
   document.querySelectorAll('[data-action="person-dont-track"]').forEach((button) => {
     button.onclick = async () => {
       if (!confirm("Don't track this person?")) return;
@@ -2670,17 +2732,22 @@ func (s *Server) photoScript(w http.ResponseWriter, _ *http.Request) {
       const confirmation = document.getElementById('photo-bulk-confirm');
       if (!confirmation || !confirmation.checked) { alert('Check "Bulk Action" before using this action.'); return; }
       const selected = document.getElementById('photo-bulk-assignment').value;
-      const personIDs = new Set(Array.from(document.querySelectorAll('[data-face-person-id]')).filter((face) => {
+      const faceIDs = Array.from(document.querySelectorAll('[data-face-id]')).filter((face) => {
         const state = face.dataset.faceState;
-        return face.dataset.facePersonId && (selected === 'other'
+        const unassigned = state === 'unassigned' || state === 'unknown';
+        return selected === 'provisional-unassigned'
+          ? (state === 'provisional' || unassigned)
+          : selected === 'unassigned'
+          ? unassigned
+          : (selected === 'other'
           ? state !== 'assigned-user' && state !== 'assigned-system' && state !== 'provisional'
           : state === selected);
-      }).map((face) => face.dataset.facePersonId));
-      if (!personIDs.size) { alert('No linked faces match the selected assignment.'); return; }
-      if (!confirm("Don't track " + personIDs.size + " " + (personIDs.size === 1 ? 'person' : 'people') + '?')) return;
-      for (const personID of personIDs) {
-        const response = await fetch('/api/people/' + encodeURIComponent(personID) + '/dont-track', {
-          method: 'POST', headers: {'Content-Type':'application/json','X-CSRF-Token':page.dataset.csrf}, body: JSON.stringify({dont_track:true})
+      }).map((face) => face.dataset.faceId);
+      if (!faceIDs.length) { alert('No faces match the selected assignment.'); return; }
+      if (!confirm("Don't track " + faceIDs.length + " " + (faceIDs.length === 1 ? 'face' : 'faces') + '?')) return;
+      for (const faceID of faceIDs) {
+        const response = await fetch('/api/faces/' + encodeURIComponent(faceID) + '/disposition', {
+          method: 'POST', headers: {'Content-Type':'application/json','X-CSRF-Token':page.dataset.csrf}, body: JSON.stringify({disposition:'dont-track', active:true})
         });
         if (!response.ok) { alert(await response.text()); return; }
       }
@@ -2826,19 +2893,19 @@ func (s *Server) reviewCluster(w http.ResponseWriter, r *http.Request) {
 	}
 	clusterID := r.PathValue("clusterID")
 	var runStatus, supersededBy, reviewStatus, collectionID, proposedPersonID, proposedPersonName string
-	var reviewVersion, mixed, membershipCount int
+	var reviewVersion, mixed, membershipCount, proposedPersonDontTrack int
 	var purityValue, consistencyValue, connectivityValue sql.NullFloat64
 	err := s.db.QueryRowContext(r.Context(), `
 		SELECT cr.status, COALESCE(cr.superseded_by, ''), c.review_status, c.review_version, c.is_mixed,
 		       c.purity, c.consistency, c.connectivity,
-		       COALESCE(c.proposed_person_id, ''), COALESCE(NULLIF(p.name, ''), substr(c.proposed_person_id, -8), ''),
-		       (SELECT COUNT(*) FROM cluster_memberships cm2 WHERE cm2.cluster_id = c.id),
+		       COALESCE(c.proposed_person_id, ''), COALESCE(NULLIF(p.name, ''), substr(c.proposed_person_id, -8), ''), COALESCE(p.dont_track, 0),
+		       (SELECT COUNT(*) FROM cluster_memberships cm2 WHERE cm2.cluster_id = c.id AND NOT EXISTS (SELECT 1 FROM current_face_dispositions cm2d WHERE cm2d.face_id = cm2.face_id AND cm2d.disposition = 'false-detection')),
 		       (SELECT pp.collection_id FROM cluster_memberships cm
 				JOIN faces f ON f.id = cm.face_id JOIN analyses a ON a.id = f.analysis_id
 				JOIN photo_assets pa ON pa.id = a.asset_id JOIN photo_paths pp ON pp.asset_id = pa.id
 		WHERE cm.cluster_id = c.id LIMIT 1)
 		FROM clusters c JOIN clustering_runs cr ON cr.id = c.clustering_run_id LEFT JOIN people p ON p.id = c.proposed_person_id WHERE c.id = ?`, clusterID).
-		Scan(&runStatus, &supersededBy, &reviewStatus, &reviewVersion, &mixed, &purityValue, &consistencyValue, &connectivityValue, &proposedPersonID, &proposedPersonName, &membershipCount, &collectionID)
+		Scan(&runStatus, &supersededBy, &reviewStatus, &reviewVersion, &mixed, &purityValue, &consistencyValue, &connectivityValue, &proposedPersonID, &proposedPersonName, &proposedPersonDontTrack, &membershipCount, &collectionID)
 	if err == sql.ErrNoRows {
 		http.NotFound(w, r)
 		return
@@ -2866,7 +2933,7 @@ func (s *Server) reviewCluster(w http.ResponseWriter, r *http.Request) {
 	visibleFaceCount := membershipCount
 	visibleCandidateCount := 0
 	visibleToAssignCount := 0
-	countQuery := `SELECT COUNT(DISTINCT cm.face_id), COUNT(DISTINCT CASE WHEN rc.similarity >= 0.015 THEN cm.face_id END), COUNT(DISTINCT CASE WHEN COALESCE(ca.state, 'unassigned') NOT IN ('assigned-user', 'assigned-system') THEN cm.face_id END) FROM cluster_memberships cm JOIN faces cf ON cf.id = cm.face_id JOIN analyses caa ON caa.id = cf.analysis_id JOIN photo_assets cpa ON cpa.id = caa.asset_id JOIN photo_paths cpp ON cpp.asset_id = cpa.id LEFT JOIN current_face_assignments ca ON ca.face_id = cm.face_id LEFT JOIN recognition_candidates rc ON rc.face_id = cm.face_id AND rc.created_at = (SELECT MAX(rc2.created_at) FROM recognition_candidates rc2 WHERE rc2.face_id = cm.face_id) WHERE cm.cluster_id = ? AND cpp.missing_at IS NULL`
+	countQuery := `SELECT COUNT(DISTINCT cm.face_id), COUNT(DISTINCT CASE WHEN rc.similarity >= 0.015 THEN cm.face_id END), COUNT(DISTINCT CASE WHEN COALESCE(ca.state, 'unassigned') NOT IN ('assigned-user', 'assigned-system') THEN cm.face_id END) FROM cluster_memberships cm JOIN faces cf ON cf.id = cm.face_id JOIN analyses caa ON caa.id = cf.analysis_id JOIN photo_assets cpa ON cpa.id = caa.asset_id JOIN photo_paths cpp ON cpp.asset_id = cpa.id LEFT JOIN current_face_assignments ca ON ca.face_id = cm.face_id LEFT JOIN recognition_candidates rc ON rc.face_id = cm.face_id AND rc.created_at = (SELECT MAX(rc2.created_at) FROM recognition_candidates rc2 WHERE rc2.face_id = cm.face_id) WHERE cm.cluster_id = ? AND cpp.missing_at IS NULL AND NOT EXISTS (SELECT 1 FROM current_face_dispositions cmfd WHERE cmfd.face_id = cm.face_id AND cmfd.disposition = 'false-detection')`
 	countArgs := []any{clusterID}
 	if accessibleCollections != nil {
 		countQuery += ` AND cpp.collection_id IN (` + placeholders(len(accessibleCollections)) + `)`
@@ -2880,7 +2947,7 @@ func (s *Server) reviewCluster(w http.ResponseWriter, r *http.Request) {
 	}
 
 	representedPeople := make(map[string]int)
-	representedQuery := `SELECT ca.person_id, COUNT(*) FROM cluster_memberships cm JOIN current_face_assignments ca ON ca.face_id = cm.face_id JOIN faces f ON f.id = cm.face_id JOIN analyses a ON a.id = f.analysis_id JOIN photo_assets pa ON pa.id = a.asset_id JOIN photo_paths pp ON pp.asset_id = pa.id WHERE cm.cluster_id = ? AND ca.state IN ('assigned-user', 'assigned-system') AND pp.missing_at IS NULL`
+	representedQuery := `SELECT ca.person_id, COUNT(*) FROM cluster_memberships cm JOIN current_face_assignments ca ON ca.face_id = cm.face_id JOIN faces f ON f.id = cm.face_id JOIN analyses a ON a.id = f.analysis_id JOIN photo_assets pa ON pa.id = a.asset_id JOIN photo_paths pp ON pp.asset_id = pa.id WHERE cm.cluster_id = ? AND ca.state IN ('assigned-user', 'assigned-system') AND pp.missing_at IS NULL AND NOT EXISTS (SELECT 1 FROM current_face_dispositions cmfd WHERE cmfd.face_id = cm.face_id AND cmfd.disposition = 'false-detection')`
 	representedArgs := []any{clusterID}
 	if accessibleCollections != nil {
 		representedQuery += ` AND pp.collection_id IN (` + placeholders(len(accessibleCollections)) + `)`
@@ -2910,7 +2977,7 @@ func (s *Server) reviewCluster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	representedRows.Close()
-	peopleQuery := `SELECT id, COALESCE(NULLIF(name, ''), substr(id, -8)) FROM people WHERE TRIM(COALESCE(name, '')) <> ''`
+	peopleQuery := `SELECT id, COALESCE(NULLIF(name, ''), substr(id, -8)), dont_track FROM people WHERE TRIM(COALESCE(name, '')) <> ''`
 	peopleArgs := []any{}
 	if accessibleCollections == nil {
 		peopleQuery += ` OR EXISTS (SELECT 1 FROM current_face_assignments ca2 WHERE ca2.person_id = people.id)`
@@ -2926,11 +2993,14 @@ func (s *Server) reviewCluster(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "people lookup failed", http.StatusInternalServerError)
 		return
 	}
-	type personOption struct{ ID, Name string }
+	type personOption struct {
+		ID, Name  string
+		DontTrack int
+	}
 	var people []personOption
 	for peopleRows.Next() {
 		var person personOption
-		if err := peopleRows.Scan(&person.ID, &person.Name); err != nil {
+		if err := peopleRows.Scan(&person.ID, &person.Name, &person.DontTrack); err != nil {
 			peopleRows.Close()
 			http.Error(w, "people lookup failed", http.StatusInternalServerError)
 			return
@@ -2971,7 +3041,7 @@ func (s *Server) reviewCluster(w http.ResponseWriter, r *http.Request) {
 		LEFT JOIN current_face_assignments ca ON ca.face_id = cm.face_id
 		LEFT JOIN assignment_events ae ON ae.id = ca.event_id
 		JOIN photo_paths pp ON pp.asset_id = pa.id
-		WHERE cm.cluster_id = ? AND pp.missing_at IS NULL`
+		WHERE cm.cluster_id = ? AND pp.missing_at IS NULL AND NOT EXISTS (SELECT 1 FROM current_face_dispositions ignored_face WHERE ignored_face.face_id = cm.face_id AND ignored_face.disposition = 'false-detection')`
 	faceArgs := []any{clusterID}
 	if accessibleCollections != nil {
 		faceQuery += ` AND pp.collection_id IN (` + placeholders(len(accessibleCollections)) + `)`
@@ -3073,7 +3143,7 @@ func (s *Server) reviewCluster(w http.ResponseWriter, r *http.Request) {
 	if proposedPersonID == "" {
 		body.WriteString(`Unassigned`)
 	} else {
-		body.WriteString(`<a href="/review/people/` + template.HTMLEscapeString(proposedPersonID) + `">` + template.HTMLEscapeString(proposedPersonName) + `</a>`)
+		body.WriteString(personLinkHTML(proposedPersonID, proposedPersonName, proposedPersonDontTrack != 0))
 	}
 	body.WriteString(`</dd></div><div><dt>Faces</dt><dd>` + fmt.Sprint(visibleFaceCount) + `</dd></div><div><dt>Candidates</dt><dd>` + candidateSummary + `</dd></div><div><dt>Review version</dt><dd>` + fmt.Sprint(reviewVersion) + `</dd></div><div><dt>Review</dt><dd>` + template.HTMLEscapeString(reviewStatus) + `</dd></div><div><dt>Cluster</dt><dd>` + template.HTMLEscapeString(humanRunStatus(runStatus)) + `</dd></div><div><dt>Purity</dt><dd>` + formatScoreUnavailable(purityValue.Float64, purityValue.Valid) + `</dd></div><div><dt>Consistency</dt><dd>` + formatScoreUnavailable(consistencyValue.Float64, consistencyValue.Valid) + `</dd></div><div><dt>Connectivity</dt><dd>` + formatScoreUnavailable(connectivityValue.Float64, connectivityValue.Valid) + `</dd></div><div><dt>Mixed</dt><dd>`)
 	if mixed != 0 {
@@ -3095,7 +3165,7 @@ func (s *Server) reviewCluster(w http.ResponseWriter, r *http.Request) {
 		body.WriteString(` disabled`)
 	}
 	if proposedPersonID != "" {
-		body.WriteString(`><option value="` + template.HTMLEscapeString(proposedPersonID) + `" selected>` + template.HTMLEscapeString(proposedPersonName) + `</option>`)
+		body.WriteString(`><option value="` + template.HTMLEscapeString(proposedPersonID) + `" selected>` + personNameHTML(proposedPersonName, proposedPersonDontTrack != 0) + `</option>`)
 	} else {
 		body.WriteString(`>`)
 	}
@@ -3103,7 +3173,7 @@ func (s *Server) reviewCluster(w http.ResponseWriter, r *http.Request) {
 		if person.ID == proposedPersonID {
 			continue
 		}
-		body.WriteString(`<option value="` + template.HTMLEscapeString(person.ID) + `"` + selectedAttr(person.ID, defaultPersonID) + `>` + template.HTMLEscapeString(person.Name) + `</option>`)
+		body.WriteString(`<option value="` + template.HTMLEscapeString(person.ID) + `"` + selectedAttr(person.ID, defaultPersonID) + `>` + personNameHTML(person.Name, person.DontTrack != 0) + `</option>`)
 	}
 	body.WriteString(`<option value="">No default</option></select></label> <label>Status <select id="cluster-status"` + disabledAttr + `>` + clusterOption("unreviewed", "Unreviewed", reviewStatus) + clusterOption("in-progress", "In progress", reviewStatus) + clusterOption("partially-reviewed", "Partially reviewed", reviewStatus) + clusterOption("reviewed", "Reviewed", reviewStatus) + clusterOption("needs-review", "Needs review", reviewStatus) + `</select></label> <label>Note <input id="cluster-note" size="45"` + disabledAttr + `></label> <button id="save-cluster" type="button"` + disabledAttr + `>Save review</button></div>`)
 	body.WriteString(`<form id="cluster-detail-controls" method="get"><div><strong>Filter:</strong> <label>Assignment <select name="assignment_state"><option value="">Any</option>`)
@@ -3171,7 +3241,7 @@ func (s *Server) reviewCluster(w http.ResponseWriter, r *http.Request) {
 			selected := selectedAttr(person.ID, personID)
 			body.WriteString(`<option value="` + template.HTMLEscapeString(person.ID) + `" data-person-name="` + template.HTMLEscapeString(person.Name) + `"` + selected + `>` + template.HTMLEscapeString(person.Name) + `</option>`)
 		}
-		body.WriteString(`</select><button type="button" data-action="assign"` + disabledAttr + `>Save</button></div></div><input type="hidden" class="face-disposition" value="` + template.HTMLEscapeString(disposition) + `">`)
+		body.WriteString(`</select><label><input type="checkbox" class="provisional-assignment"` + disabledAttr + `> Prov</label><button type="button" data-action="assign"` + disabledAttr + `>Save</button></div></div><input type="hidden" class="face-disposition" value="` + template.HTMLEscapeString(disposition) + `">`)
 		body.WriteString(`<div class="person-candidates candidate">`)
 		recognitionCandidates, candidateErr := s.latestRecognitionCandidates(r.Context(), faceID)
 		if candidateErr == nil {
@@ -3190,7 +3260,7 @@ func (s *Server) reviewCluster(w http.ResponseWriter, r *http.Request) {
 		body.WriteString(`<p class="cluster-alert">This cluster has no faces.</p>`)
 	}
 	body.WriteString(`</div><p>Green means user or system-assigned, yellow means provisional, and red means the face needs attention. Save may be used before every face is assigned.</p></div><script src="/static/cluster.js" defer></script>`)
-	pageStyle = template.CSS(string(pageStyle) + `.card.provisional{border:2px solid #F8E71C}.card.assigned,.card.assigned-system{border:2px solid #7ED321}.card.needs-attention{border:2px solid #D0021B}.box{border:2px solid #D0021B;background:rgba(208,2,27,.15)}.cluster-face.assigned .box,.cluster-face.assigned-system .box{border-color:#7ED321;background:rgba(126,211,33,.15)}.cluster-face.provisional .box{border-color:#F8E71C;background:rgba(248,231,28,.15)}.cluster-face.reference .box{border-color:#50E3C2;background:rgba(80,227,194,.15)}`)
+	pageStyle = template.CSS(string(pageStyle) + `.card.provisional{border:2px solid #F8E71C}.card.assigned,.card.assigned-system{border:2px solid #7ED321}.card.needs-attention{border:2px solid #D0021B}.box{border:2px solid #D0021B;background:rgba(208,2,27,.15)}.cluster-face.assigned .box,.cluster-face.assigned-system .box{border-color:#7ED321;background:rgba(126,211,33,.15)}.cluster-face.provisional .box{border-color:#F8E71C;background:rgba(248,231,28,.15)}.cluster-face.reference .box{border-color:#50E3C2;background:rgba(80,227,194,.15)}.person-assignment .person-select-filter{width:5rem;min-width:5rem}`)
 	s.render(w, map[string]any{"Title": "Cluster review", "Account": account, "Breadcrumb": template.HTML(`<a href="/review/clusters">Clusters</a>`), "Body": template.HTML(body.String()), "PageStyle": pageStyle})
 }
 
@@ -3205,11 +3275,11 @@ func (s *Server) clusterScript(w http.ResponseWriter, _ *http.Request) {
     if (!response.ok) { message.textContent = await response.text(); message.className = 'error'; return; }
     location.reload();
   }
-  function stateFor(card) { const person = card.querySelector('.face-person').value; const pendingState = card.dataset.pendingState; if (person === '__ambiguous__') return 'ambiguous'; if (person) return person === card.dataset.originalPerson && (pendingState === 'assigned-system' || pendingState === 'provisional') ? pendingState : 'assigned-user'; return 'unknown'; }
+  function stateFor(card) { const person = card.querySelector('.face-person').value; const pendingState = card.dataset.pendingState; const provisional = card.querySelector('.provisional-assignment'); if (person === '__ambiguous__') return 'ambiguous'; if (person) return provisional && provisional.checked ? 'provisional' : (person === card.dataset.originalPerson && pendingState === 'assigned-system' ? pendingState : 'assigned-user'); return 'unknown'; }
   function refresh(card) { const state = stateFor(card); card.dataset.pendingState = state; card.classList.remove('assigned', 'assigned-user', 'assigned-system', 'provisional', 'needs-attention'); if (state === 'assigned-user' || state === 'assigned-system') { card.classList.add('assigned', state); } else if (state === 'provisional') { card.classList.add('provisional'); } else { card.classList.add('needs-attention'); } }
   function refreshDispositionButtons(card) { const current = card.dataset.dispositionActive === 'true' ? card.querySelector('.face-disposition').value : ''; card.querySelectorAll('[data-action="disposition"]').forEach((button) => { const labels = dispositionLabels[button.dataset.disposition]; button.textContent = current === button.dataset.disposition ? labels[1] : labels[0]; }); }
   document.querySelectorAll('[data-person-filter]').forEach((input) => { const select = document.getElementById(input.dataset.personFilter); if (!select) return; const filter = () => { const text = input.value.toLowerCase(); Array.from(select.options).forEach((option) => { const label = (option.dataset.personName || option.textContent || '').toLowerCase(); option.hidden = text !== '' && !label.includes(text); }); const selected = select.options[select.selectedIndex]; if (selected && selected.hidden) { const first = Array.from(select.options).find((option) => !option.hidden); if (first) select.value = first.value; } }; input.addEventListener('input', filter); filter(); });
-  document.querySelectorAll('.cluster-face').forEach((card) => { const select = card.querySelector('.face-person'); select.addEventListener('change', () => { card.dataset.pendingState = select.value ? (select.value === '__ambiguous__' ? 'ambiguous' : 'assigned-user') : 'unknown'; refresh(card); }); refreshDispositionButtons(card); refresh(card); });
+  document.querySelectorAll('.cluster-face').forEach((card) => { const select = card.querySelector('.face-person'); const provisional = card.querySelector('.provisional-assignment'); const update = () => { card.dataset.pendingState = stateFor(card); refresh(card); }; select.addEventListener('change', update); if (provisional) provisional.addEventListener('change', update); refreshDispositionButtons(card); refresh(card); });
   document.querySelectorAll('.cluster-face [data-action="unknown"], .cluster-face [data-action="ambiguous"]').forEach((button) => { button.onclick = () => { const card = button.closest('.cluster-face'); const select = card.querySelector('.face-person'); select.value = button.dataset.action === 'ambiguous' ? '__ambiguous__' : ''; card.dataset.pendingState = button.dataset.action; refresh(card); saveReview(); }; });
   document.querySelectorAll('.cluster-face [data-action="disposition"]').forEach((button) => { button.onclick = () => { const card = button.closest('.cluster-face'); const disposition = card.querySelector('.face-disposition'); const active = card.dataset.dispositionActive === 'true' && disposition.value === button.dataset.disposition; disposition.value = button.dataset.disposition; card.dataset.dispositionActive = active ? 'false' : 'true'; refreshDispositionButtons(card); saveReview(); }; });
   document.querySelectorAll('[data-action="assign-candidate"]').forEach((button) => {
@@ -3224,7 +3294,7 @@ func (s *Server) clusterScript(w http.ResponseWriter, _ *http.Request) {
     if (!response.ok) { message.textContent = await response.text(); message.className = 'error'; return; }
     message.textContent = 'Review saved.'; location.reload();
   }
-  document.querySelectorAll('.cluster-face [data-action="assign"]').forEach((button) => { button.onclick = () => { const card = button.closest('.cluster-face'); const select = card.querySelector('.face-person'); card.dataset.pendingState = select.value === '__ambiguous__' ? 'ambiguous' : (select.value ? 'assigned-user' : 'unknown'); refresh(card); saveReview(); }; });
+  document.querySelectorAll('.cluster-face [data-action="assign"]').forEach((button) => { button.onclick = () => { const card = button.closest('.cluster-face'); card.dataset.pendingState = stateFor(card); refresh(card); saveReview(); }; });
   document.getElementById('save-cluster').onclick = saveReview;
 })();
 `))
@@ -3681,6 +3751,12 @@ func (s *Server) assignFace(w http.ResponseWriter, r *http.Request) {
 	if input.CandidateID != "" && !input.Reject {
 		if err := audit.NewStore(s.db).Record(r.Context(), audit.Event{AccountID: account.ID, TargetEventID: assignment.EventID, Action: "possible-candidate-assignment", EntityType: "face", EntityID: faceID, New: map[string]any{"candidate_id": input.CandidateID, "candidate_run_id": candidateRun, "person_id": input.PersonID}}); err != nil {
 			http.Error(w, "audit failed", http.StatusInternalServerError)
+			return
+		}
+	}
+	if input.PersonID != "" && !input.Reject {
+		if _, err := representative.NewStoreWithPython(s.db, s.pythonPath).Ensure(r.Context(), input.PersonID); err != nil && !errors.Is(err, representative.ErrNoUsableFace) {
+			http.Error(w, "representative image creation failed", http.StatusInternalServerError)
 			return
 		}
 	}

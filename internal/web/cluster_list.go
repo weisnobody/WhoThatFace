@@ -13,6 +13,7 @@ import (
 type clusterListRow struct {
 	ID, Key, RunID, RunStatus, ReviewStatus    string
 	ProposedPersonID, ProposedPersonName       string
+	ProposedPersonDontTrack                    int
 	People                                     []clusterListPerson
 	Purity, Consistency, Connectivity          sql.NullFloat64
 	Mixed                                      bool
@@ -73,7 +74,7 @@ func (s *Server) reviewClusters(w http.ResponseWriter, r *http.Request) {
 		WHERE rc.created_at = (SELECT MAX(rc2.created_at) FROM recognition_candidates rc2 WHERE rc2.face_id = rc.face_id)
 	)
 	SELECT c.id, c.cluster_key, c.clustering_run_id, cr.status,
-		COALESCE(c.proposed_person_id, ''), COALESCE(NULLIF(p.name, ''), substr(c.proposed_person_id, -8), ''),
+		COALESCE(c.proposed_person_id, ''), COALESCE(NULLIF(p.name, ''), substr(c.proposed_person_id, -8), ''), COALESCE(p.dont_track, 0),
 		c.purity, c.consistency, c.connectivity, c.is_mixed, c.review_status,
 		COUNT(DISTINCT vm.face_id),
 		COUNT(DISTINCT CASE WHEN lc.similarity >= 0.015 THEN vm.face_id END),
@@ -115,7 +116,7 @@ func (s *Server) reviewClusters(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var row clusterListRow
 		var mixed int
-		if err := rows.Scan(&row.ID, &row.Key, &row.RunID, &row.RunStatus, &row.ProposedPersonID, &row.ProposedPersonName, &row.Purity, &row.Consistency, &row.Connectivity, &mixed, &row.ReviewStatus, &row.FaceCount, &row.CandidateCount, &row.ToAssign, &row.Other, &row.AssignedMatch); err != nil {
+		if err := rows.Scan(&row.ID, &row.Key, &row.RunID, &row.RunStatus, &row.ProposedPersonID, &row.ProposedPersonName, &row.ProposedPersonDontTrack, &row.Purity, &row.Consistency, &row.Connectivity, &mixed, &row.ReviewStatus, &row.FaceCount, &row.CandidateCount, &row.ToAssign, &row.Other, &row.AssignedMatch); err != nil {
 			http.Error(w, "cluster lookup failed", http.StatusInternalServerError)
 			return
 		}
@@ -309,7 +310,7 @@ func clusterPeopleHTML(row clusterListRow) string {
 		if row.ProposedPersonID == "" {
 			return "Unassigned"
 		}
-		return `<img loading="lazy" alt="" src="/api/people/` + template.HTMLEscapeString(row.ProposedPersonID) + `/representative"> <a href="/review/people/` + template.HTMLEscapeString(row.ProposedPersonID) + `">` + template.HTMLEscapeString(row.ProposedPersonName) + `</a>`
+		return `<img loading="lazy" alt="" src="/api/people/` + template.HTMLEscapeString(row.ProposedPersonID) + `/representative"> ` + personLinkHTML(row.ProposedPersonID, row.ProposedPersonName, row.ProposedPersonDontTrack != 0)
 	}
 	var body strings.Builder
 	if len(row.People) > 1 {
