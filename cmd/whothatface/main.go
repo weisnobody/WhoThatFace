@@ -187,6 +187,8 @@ func commandIsReadOnly(command string, args []string) bool {
 		return true
 	case "chart":
 		return true
+	case "report":
+		return true
 	case "backup", "export":
 		return true
 	default:
@@ -242,6 +244,8 @@ func dispatch(ctx context.Context, application *app.App, command string, args []
 		return searchCommand(ctx, application, args, jsonOutput, stdout, stderr)
 	case "chart":
 		return chartCommand(ctx, application, args, jsonOutput, stdout, stderr)
+	case "report":
+		return reportCommand(ctx, application, args, jsonOutput, stdout, stderr)
 	case "audit":
 		return auditCommand(ctx, application, args, jsonOutput, stdout, stderr)
 	case "backup":
@@ -278,6 +282,7 @@ var commandHelp = map[string]helpTopic{
 	"candidate":  {Usage: "whothatface candidate run <get|list|status> [options]", Description: "Inspect possible face-candidate discovery runs.", Options: "list: --limit N --page N; get/status: --run-id ID"},
 	"search":     {Usage: "whothatface search [options]", Description: "Search photos by person, directory, capture date, and assignment state.", Options: "--person-id ID --directory PATH --from DATE --until DATE [--include-provisional]"},
 	"chart":      {Usage: "whothatface chart [options]", Description: "Create score histograms for faces and clusters in active clustering runs.", Options: "--all; --collection-id ID (repeatable or comma-separated); --format text|markdown|json"},
+	"report":     {Usage: "whothatface report summary [options]", Description: "Summarize collection, face, identity, recognition, clustering, and operational state.", Options: "--collection-id ID (repeatable or comma-separated); --totals-only; --collections-only; --format text|json|markdown|csv"},
 	"audit":      {Usage: "whothatface audit <list|purge> [options]", Description: "List or purge retained audit events.", Options: "list: [--entity-type TYPE] [--entity-id ID] --limit N --page N; purge: --age-days N"},
 	"backup":     {Usage: "whothatface backup create", Description: "Create a database backup in the configured backup directory."},
 	"restore":    {Usage: "whothatface restore --input FILE --yes", Description: "Replace the configured database from a backup after explicit confirmation."},
