@@ -13,6 +13,7 @@ import (
 type clusterListRow struct {
 	ID, Key, RunID, RunStatus, ReviewStatus    string
 	ProposedPersonID, ProposedPersonName       string
+	ProposedPersonDontTrack                    int
 	People                                     []clusterListPerson
 	Purity, Consistency, Connectivity          sql.NullFloat64
 	Mixed                                      bool
@@ -58,6 +59,7 @@ func (s *Server) reviewClusters(w http.ResponseWriter, r *http.Request) {
 		JOIN photo_assets pa ON pa.id = a.asset_id
 		JOIN photo_paths pp ON pp.asset_id = pa.id
 		WHERE pp.missing_at IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM current_face_assignments dtca JOIN people dtp ON dtp.id = dtca.person_id WHERE dtca.face_id = cm.face_id AND dtp.dont_track = 1)
 		  AND NOT EXISTS (SELECT 1 FROM current_face_dispositions fd WHERE fd.face_id = cm.face_id AND fd.disposition = 'false-detection')`
 	var args []any
 	if allowed != nil {
@@ -72,7 +74,7 @@ func (s *Server) reviewClusters(w http.ResponseWriter, r *http.Request) {
 		WHERE rc.created_at = (SELECT MAX(rc2.created_at) FROM recognition_candidates rc2 WHERE rc2.face_id = rc.face_id)
 	)
 	SELECT c.id, c.cluster_key, c.clustering_run_id, cr.status,
-		COALESCE(c.proposed_person_id, ''), COALESCE(NULLIF(p.name, ''), substr(c.proposed_person_id, -8), ''),
+		COALESCE(c.proposed_person_id, ''), COALESCE(NULLIF(p.name, ''), substr(c.proposed_person_id, -8), ''), COALESCE(p.dont_track, 0),
 		c.purity, c.consistency, c.connectivity, c.is_mixed, c.review_status,
 		COUNT(DISTINCT vm.face_id),
 		COUNT(DISTINCT CASE WHEN lc.similarity >= 0.015 THEN vm.face_id END),
@@ -114,7 +116,7 @@ func (s *Server) reviewClusters(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var row clusterListRow
 		var mixed int
-		if err := rows.Scan(&row.ID, &row.Key, &row.RunID, &row.RunStatus, &row.ProposedPersonID, &row.ProposedPersonName, &row.Purity, &row.Consistency, &row.Connectivity, &mixed, &row.ReviewStatus, &row.FaceCount, &row.CandidateCount, &row.ToAssign, &row.Other, &row.AssignedMatch); err != nil {
+		if err := rows.Scan(&row.ID, &row.Key, &row.RunID, &row.RunStatus, &row.ProposedPersonID, &row.ProposedPersonName, &row.ProposedPersonDontTrack, &row.Purity, &row.Consistency, &row.Connectivity, &mixed, &row.ReviewStatus, &row.FaceCount, &row.CandidateCount, &row.ToAssign, &row.Other, &row.AssignedMatch); err != nil {
 			http.Error(w, "cluster lookup failed", http.StatusInternalServerError)
 			return
 		}
@@ -264,7 +266,7 @@ func (s *Server) clusterListPeople(r *http.Request, clusterID string, allowed []
 	query := `SELECT ca.person_id, COALESCE(NULLIF(p.name, ''), substr(ca.person_id, -8), ca.person_id), CASE WHEN p.name IS NOT NULL AND trim(p.name) <> '' THEN 1 ELSE 0 END, COUNT(*)
 		FROM cluster_memberships cm JOIN current_face_assignments ca ON ca.face_id = cm.face_id
 		JOIN people p ON p.id = ca.person_id JOIN faces f ON f.id = cm.face_id JOIN analyses a ON a.id = f.analysis_id JOIN photo_assets pa ON pa.id = a.asset_id JOIN photo_paths pp ON pp.asset_id = pa.id
-		WHERE cm.cluster_id = ? AND ca.state IN ('assigned-user', 'assigned-system') AND pp.missing_at IS NULL`
+		WHERE cm.cluster_id = ? AND ca.state IN ('assigned-user', 'assigned-system') AND pp.missing_at IS NULL AND p.dont_track = 0`
 	args := []any{clusterID}
 	if allowed != nil {
 		query += ` AND pp.collection_id IN (` + placeholders(len(allowed)) + `)`
@@ -308,7 +310,7 @@ func clusterPeopleHTML(row clusterListRow) string {
 		if row.ProposedPersonID == "" {
 			return "Unassigned"
 		}
-		return `<img loading="lazy" alt="" src="/api/people/` + template.HTMLEscapeString(row.ProposedPersonID) + `/representative"> <a href="/review/people/` + template.HTMLEscapeString(row.ProposedPersonID) + `">` + template.HTMLEscapeString(row.ProposedPersonName) + `</a>`
+		return `<img loading="lazy" alt="" src="/api/people/` + template.HTMLEscapeString(row.ProposedPersonID) + `/representative"> ` + personLinkHTML(row.ProposedPersonID, row.ProposedPersonName, row.ProposedPersonDontTrack != 0)
 	}
 	var body strings.Builder
 	if len(row.People) > 1 {

@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"time"
 
 	"github.com/weisnobody/whothatface/internal/id"
+	"github.com/weisnobody/whothatface/internal/representative"
 	"github.com/weisnobody/whothatface/internal/review"
 )
 
@@ -124,6 +126,11 @@ func (p Processor) processAll(ctx context.Context, since *time.Time) error {
 		support, candidateQuality, candidateDetection := candidate.Support, candidate.Quality, candidate.Detection
 		if _, err := p.review.Assign(ctx, faceID, personID, state, review.Actor{Type: "system"}, review.Evidence{Similarity: &similarity, Margin: &margin, Support: &support, Quality: &candidateQuality, Detection: &candidateDetection}, reason); err != nil {
 			return err
+		}
+		if personID != "" {
+			if _, err := representative.NewStore(p.db).Ensure(ctx, personID); err != nil && !errors.Is(err, representative.ErrNoUsableFace) {
+				return err
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {

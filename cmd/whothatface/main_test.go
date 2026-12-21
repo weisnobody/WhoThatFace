@@ -216,7 +216,9 @@ func TestPeopleExportFiltersFacesAndPreservesActualCounts(t *testing.T) {
 		INSERT INTO people (id, name, created_at, updated_at) VALUES ('person-1', 'Alice', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 		INSERT INTO assignment_events (id, face_id, person_id, new_state, actor_type, action, created_at) VALUES ('event-1', 'face-1', 'person-1', 'assigned-user', 'user', 'assign', CURRENT_TIMESTAMP);
 		INSERT INTO assignment_events (id, face_id, new_state, actor_type, action, created_at) VALUES ('event-2', 'face-2', 'unknown', 'user', 'assign', CURRENT_TIMESTAMP);
-		INSERT INTO current_face_assignments (face_id, person_id, state, event_id, updated_at) VALUES ('face-1', 'person-1', 'assigned-user', 'event-1', CURRENT_TIMESTAMP), ('face-2', NULL, 'unknown', 'event-2', CURRENT_TIMESTAMP);`, filepath.Join(dir, "photos"))
+		INSERT INTO current_face_assignments (face_id, person_id, state, event_id, updated_at) VALUES ('face-1', 'person-1', 'assigned-user', 'event-1', CURRENT_TIMESTAMP), ('face-2', NULL, 'unknown', 'event-2', CURRENT_TIMESTAMP);
+		INSERT INTO face_disposition_events (id, face_id, disposition, active, created_at) VALUES ('disposition-1', 'face-2', 'dont-track', 1, CURRENT_TIMESTAMP);
+		INSERT INTO current_face_dispositions (face_id, disposition, event_id, updated_at) VALUES ('face-2', 'dont-track', 'disposition-1', CURRENT_TIMESTAMP);`, filepath.Join(dir, "photos"))
 	if err != nil {
 		database.Close()
 		t.Fatal(err)
@@ -241,9 +243,13 @@ func TestPeopleExportFiltersFacesAndPreservesActualCounts(t *testing.T) {
 		} `json:"counts"`
 		Collections []struct {
 			Photos []struct {
-				FaceCount int `json:"face_count"`
-				Faces     []struct {
+				FaceCount           int `json:"face_count"`
+				FaceCountAll        int `json:"face_count_all"`
+				FaceCountNotTracked int `json:"face_count_not_tracked"`
+				FaceCountNoName     int `json:"face_count_no_name"`
+				Faces               []struct {
 					PersonName string `json:"person_name"`
+					HasName    bool   `json:"has_name"`
 				} `json:"faces"`
 			} `json:"photos"`
 		} `json:"collections"`
@@ -254,28 +260,31 @@ func TestPeopleExportFiltersFacesAndPreservesActualCounts(t *testing.T) {
 	if result.Counts.ActualFaces != 2 || result.Counts.ExportedFaces != 1 {
 		t.Fatalf("counts = %+v, want actual 2/exported 1", result.Counts)
 	}
-	if len(result.Collections) != 1 || len(result.Collections[0].Photos) != 1 || result.Collections[0].Photos[0].FaceCount != 2 {
+	if len(result.Collections) != 1 || len(result.Collections[0].Photos) != 1 || result.Collections[0].Photos[0].FaceCount != 1 || result.Collections[0].Photos[0].FaceCountAll != 2 || result.Collections[0].Photos[0].FaceCountNotTracked != 1 || result.Collections[0].Photos[0].FaceCountNoName != 1 {
 		t.Fatalf("unexpected hierarchy: %+v", result.Collections)
 	}
 	if len(result.Collections[0].Photos[0].Faces) != 1 || result.Collections[0].Photos[0].Faces[0].PersonName != "Alice" {
 		t.Fatalf("unexpected exported faces: %+v", result.Collections[0].Photos[0].Faces)
 	}
 	output.Reset()
-	if err := run(ctx, []string{"--config", configPath, "export", "people", "collection", "--collection-id", "collection-1", "--include-unassigned", "--format", "csv"}, &output, &output); err != nil {
+	if err := run(ctx, []string{"--config", configPath, "export", "people", "collection", "--collection-id", "collection-1", "--include-unassigned", "--include-dont-track", "--format", "csv"}, &output, &output); err != nil {
 		t.Fatal(err)
 	}
 	if lines := strings.Count(output.String(), "\n"); lines != 3 {
 		t.Fatalf("CSV lines = %d, want header plus two faces: %s", lines, output.String())
 	}
+	if !strings.Contains(output.String(), "Face:Unknown") {
+		t.Fatalf("unknown face tag missing from export: %s", output.String())
+	}
 	output.Reset()
-	if err := run(ctx, []string{"--config", configPath, "export", "people", "collection", "--collection-id", "collection-1", "--include-unassigned", "--include-missing", "--format", "csv"}, &output, &output); err != nil {
+	if err := run(ctx, []string{"--config", configPath, "export", "people", "collection", "--collection-id", "collection-1", "--include-unassigned", "--include-missing", "--include-dont-track", "--format", "csv"}, &output, &output); err != nil {
 		t.Fatal(err)
 	}
 	if lines := strings.Count(output.String(), "\n"); lines != 5 {
 		t.Fatalf("missing/duplicate CSV lines = %d, want header plus four faces: %s", lines, output.String())
 	}
 	output.Reset()
-	if err := run(ctx, []string{"--config", configPath, "export", "people", "photo", "--collection-id", "collection-1", "--photo", "2025/beach.jpg", "--include-missing", "--format", "json"}, &output, &output); err != nil {
+	if err := run(ctx, []string{"--config", configPath, "export", "people", "photo", "--collection-id", "collection-1", "--photo", "2025/beach.jpg", "--include-missing", "--include-dont-track", "--format", "json"}, &output, &output); err != nil {
 		t.Fatal(err)
 	}
 	var photoResult struct {
@@ -314,14 +323,48 @@ func TestPeopleExportValidationIncludesUsage(t *testing.T) {
 	}
 }
 
+func TestPeopleExportFiltersDontTrackFaces(t *testing.T) {
+	for _, test := range []struct {
+		name, assignment       string
+		tracked, include, want bool
+	}{
+		{name: "excluded by default", assignment: "assigned-user", tracked: true, want: false},
+		{name: "included explicitly", assignment: "assigned-user", tracked: true, include: true, want: true},
+		{name: "ordinary face", assignment: "assigned-user", want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := includePeopleExportFace(true, test.assignment, test.tracked, false, peopleExportOptions{IncludeDontTrack: test.include})
+			if got != test.want {
+				t.Fatalf("includePeopleExportFace() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestPeopleExportOmitsAmbiguousAndFalseDetectionFaces(t *testing.T) {
+	for _, test := range []struct {
+		assignment, disposition string
+		wantOmit                bool
+	}{
+		{assignment: "ambiguous", wantOmit: true},
+		{disposition: "false-detection", wantOmit: true},
+		{assignment: "unknown", wantOmit: false},
+		{assignment: "assigned-user", disposition: "incorrect-assignment", wantOmit: false},
+	} {
+		if got := omitPeopleExportFace(test.assignment, test.disposition); got != test.wantOmit {
+			t.Fatalf("omitPeopleExportFace(%q, %q) = %v, want %v", test.assignment, test.disposition, got, test.wantOmit)
+		}
+	}
+}
+
 func TestPeopleExportRenderingAndFileSafety(t *testing.T) {
 	faceNumber := 2
 	confidence, margin, consistency := 0.91, 0.12, 0.84
 	collections := []peopleExportCollection{{
-		ID: "collection-1", Name: "Vacation", Photos: []peopleExportPhoto{
+		ID: "collection-1", Name: "Vacation", RootPath: "/photos/vacation", Photos: []peopleExportPhoto{
 			{CollectionID: "collection-1", PhotoPathID: "path-empty", RelativePath: "empty.jpg", FaceCount: 0},
-			{CollectionID: "collection-1", PhotoPathID: "path-face", RelativePath: "face.jpg", FaceCount: 1, Faces: []peopleExportFace{{
-				FaceID: "face-1", FaceNumber: &faceNumber, PersonID: "person-1", PersonName: "Alice", Assignment: "assigned-user",
+			{CollectionID: "collection-1", PhotoPathID: "path-face", RelativePath: "face.jpg", FaceCount: 1, FaceCountAll: 2, FaceCountNotTracked: 1, FaceCountNoName: 1, Faces: []peopleExportFace{{
+				FaceID: "face-1", FaceNumber: &faceNumber, PersonID: "person-1", PersonName: "Alice", HasName: true, IsNotTracked: false, Assignment: "assigned-user",
 				Confidence: &confidence, Margin: &margin, Consistency: &consistency, ClusterInfo: "Alice", ClusterID: "cluster-1",
 			}}},
 		},
@@ -358,6 +401,9 @@ func TestPeopleExportRenderingAndFileSafety(t *testing.T) {
 	if withoutScores["format_version"] != "1" {
 		t.Fatalf("format version = %v, want 1", withoutScores["format_version"])
 	}
+	if !strings.Contains(string(jsonData), `"root_path": "/photos/vacation"`) {
+		t.Fatalf("collection root path missing: %s", jsonData)
+	}
 
 	withScores, err := renderPeopleExport(collections, peopleExportOptions{Format: "json", Scores: true, WithIDs: true}, query, 1, 1)
 	if err != nil {
@@ -365,6 +411,9 @@ func TestPeopleExportRenderingAndFileSafety(t *testing.T) {
 	}
 	if !strings.Contains(string(withScores), `"confidence":0.91`) || !strings.Contains(string(withScores), `"cluster_id":"cluster-1"`) {
 		t.Fatalf("JSON scores or IDs missing: %s", withScores)
+	}
+	if !strings.Contains(string(jsonData), `"face_count_all": 2`) || !strings.Contains(string(jsonData), `"face_count_not_tracked": 1`) || !strings.Contains(string(jsonData), `"face_count_no_name": 1`) || !strings.Contains(string(jsonData), `"has_name": true`) || !strings.Contains(string(jsonData), `"is_not_tracked": false`) {
+		t.Fatalf("people and face counts/flags missing: %s", jsonData)
 	}
 	if strings.Contains(string(jsonData), `"confidence"`) || strings.Contains(string(jsonData), `"cluster_info"`) {
 		t.Fatalf("JSON scores leaked without --scores: %s", jsonData)
