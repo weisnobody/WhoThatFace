@@ -142,6 +142,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		fmt.Fprintln(stdout, settings.DatabasePath)
 		return nil
 	}
+	if command == "report" {
+		reportArgs := flags.Args()[1:]
+		if (len(reportArgs) == 1 && (reportArgs[0] == "-h" || reportArgs[0] == "--help" || reportArgs[0] == "help")) ||
+			(len(reportArgs) >= 2 && reportArgs[0] == "summary" && (reportArgs[1] == "-h" || reportArgs[1] == "--help")) {
+			return helpCommand(stdout, *jsonOutput, []string{"report"})
+		}
+	}
 	application, err := app.OpenWithOptions(ctx, *configPath, *noMigrate, db.OpenOptions{
 		SkipMigrations: command != "status" && command != "serve",
 		ReadOnly:       commandIsReadOnly(command, flags.Args()[1:]),

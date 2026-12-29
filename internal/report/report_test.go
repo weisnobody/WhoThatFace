@@ -56,6 +56,12 @@ func TestBuildUsesDistinctAssetsPerCollectionAndReportsCrossCollectionClusters(t
 	if result.Totals == nil || result.Totals.Photos.PhotoAssets != 2 || result.Totals.Photos.Faces != 2 {
 		t.Fatalf("totals = %+v", result.Totals)
 	}
+	if result.Totals.Photos.MultipleCollections != 1 {
+		t.Fatalf("multiple collection assets = %d, want 1", result.Totals.Photos.MultipleCollections)
+	}
+	if result.Totals.Faces.AssignedFaces != 1 || result.Totals.Faces.UnassignedFaces != 1 {
+		t.Fatalf("assignment counts = %+v", result.Totals.Faces)
+	}
 	if len(result.Collections) != 2 {
 		t.Fatalf("collections = %d, want 2", len(result.Collections))
 	}
@@ -69,6 +75,9 @@ func TestBuildUsesDistinctAssetsPerCollectionAndReportsCrossCollectionClusters(t
 	}
 	if result.Totals.Clustering.FacesInReviewClusters != 2 {
 		t.Fatalf("review faces = %d, want 2", result.Totals.Clustering.FacesInReviewClusters)
+	}
+	if len(result.Totals.Clustering.FacesPerCluster) != 1 || result.Totals.Clustering.FacesPerCluster[0].Label != "2" {
+		t.Fatalf("face cluster histogram = %+v", result.Totals.Clustering.FacesPerCluster)
 	}
 }
 

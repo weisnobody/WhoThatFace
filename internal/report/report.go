@@ -69,33 +69,42 @@ type PhotoMetrics struct {
 	Faces                       int     `json:"faces"`
 	AverageFacesPerPhoto        float64 `json:"average_faces_per_photo_with_faces"`
 	FacePhotoPercentage         float64 `json:"face_photo_percentage"`
+	MultipleCollections         int     `json:"multiple_collections"`
 }
 
 type FaceMetrics struct {
 	AssignmentStates map[string]int `json:"assignment_states"`
-	LinkedFaces      int            `json:"linked_faces"`
-	UnlinkedFaces    int            `json:"unlinked_faces"`
+	AssignedFaces    int            `json:"assigned_faces"`
+	UnassignedFaces  int            `json:"unassigned_faces"`
 	Dispositions     map[string]int `json:"dispositions"`
 }
 
+type HistogramBucket struct {
+	Label      string  `json:"label"`
+	Count      int     `json:"count"`
+	Faces      int     `json:"faces,omitempty"`
+	Percentage float64 `json:"percentage"`
+}
+
 type PeopleMetrics struct {
-	PeopleRecords                  int     `json:"people_records"`
-	PeopleWithFaces                int     `json:"people_with_faces"`
-	PeopleWithoutFaces             int     `json:"people_without_faces"`
-	NamedPeople                    int     `json:"named_people"`
-	UnnamedPeople                  int     `json:"unnamed_people"`
-	ProvisionalPeople              int     `json:"provisional_people"`
-	ProvisionalPeopleWithFaces     int     `json:"provisional_people_with_faces"`
-	ProvisionalPeopleWithoutFaces  int     `json:"provisional_people_without_faces"`
-	PeopleWithUserFaces            int     `json:"people_with_user_faces"`
-	PeopleWithSystemFaces          int     `json:"people_with_system_faces"`
-	PeopleWithProvisionalFaces     int     `json:"people_with_provisional_faces"`
-	PeopleWithReferences           int     `json:"people_with_references"`
-	ReferenceFaces                 int     `json:"reference_faces"`
-	AverageReferenceFacesPerPerson float64 `json:"average_reference_faces_per_person"`
-	MaximumReferenceFacesPerPerson int     `json:"maximum_reference_faces_per_person"`
-	PeopleInMultipleClusters       int     `json:"people_in_multiple_clusters"`
-	PeopleInOneCluster             int     `json:"people_in_one_cluster"`
+	PeopleRecords                  int               `json:"people_records"`
+	PeopleWithFaces                int               `json:"people_with_faces"`
+	PeopleWithoutFaces             int               `json:"people_without_faces"`
+	NamedPeople                    int               `json:"named_people"`
+	UnnamedPeople                  int               `json:"unnamed_people"`
+	ProvisionalPeople              int               `json:"provisional_people"`
+	ProvisionalPeopleWithFaces     int               `json:"provisional_people_with_faces"`
+	ProvisionalPeopleWithoutFaces  int               `json:"provisional_people_without_faces"`
+	PeopleWithUserFaces            int               `json:"people_with_user_faces"`
+	PeopleWithSystemFaces          int               `json:"people_with_system_faces"`
+	PeopleWithProvisionalFaces     int               `json:"people_with_provisional_faces"`
+	PeopleWithReferences           int               `json:"people_with_references"`
+	ReferenceFaces                 int               `json:"reference_faces"`
+	AverageReferenceFacesPerPerson float64           `json:"average_reference_faces_per_person"`
+	MaximumReferenceFacesPerPerson int               `json:"maximum_reference_faces_per_person"`
+	PeopleInMultipleClusters       int               `json:"people_in_multiple_clusters"`
+	PeopleInOneCluster             int               `json:"people_in_one_cluster"`
+	PeopleClusterHistogram         []HistogramBucket `json:"people_cluster_histogram,omitempty"`
 }
 
 type RecognitionMetrics struct {
@@ -122,22 +131,25 @@ type ClusteringRun struct {
 }
 
 type ClusteringMetrics struct {
-	ActiveClusters                int            `json:"active_clusters"`
-	SingletonClusters             int            `json:"singleton_clusters"`
-	MultiFaceClusters             int            `json:"multi_face_clusters"`
-	MixedClusters                 int            `json:"mixed_clusters"`
-	FacesInMixedClusters          int            `json:"faces_in_mixed_clusters"`
-	FacesInReviewClusters         int            `json:"faces_in_review_clusters"`
-	FacesWithoutCurrentAssignment int            `json:"faces_without_current_assignment"`
-	LargestCluster                int            `json:"largest_cluster"`
-	AverageClusterSize            float64        `json:"average_cluster_size"`
-	MedianClusterSize             float64        `json:"median_cluster_size"`
-	ClusterSizeBuckets            map[string]int `json:"cluster_size_buckets"`
-	AveragePurity                 float64        `json:"average_purity"`
-	AverageConsistency            float64        `json:"average_consistency"`
-	AverageConnectivity           float64        `json:"average_connectivity"`
-	PeopleInMultipleClusters      int            `json:"people_in_multiple_clusters"`
-	PeopleInOneCluster            int            `json:"people_in_one_cluster"`
+	ActiveClusters                int               `json:"active_clusters"`
+	SingletonClusters             int               `json:"singleton_clusters"`
+	MultiFaceClusters             int               `json:"multi_face_clusters"`
+	MixedClusters                 int               `json:"mixed_clusters"`
+	FacesInMixedClusters          int               `json:"faces_in_mixed_clusters"`
+	FacesInReviewClusters         int               `json:"faces_in_review_clusters"`
+	FacesWithoutCurrentAssignment int               `json:"faces_without_current_assignment"`
+	LargestCluster                int               `json:"largest_cluster"`
+	AverageClusterSize            float64           `json:"average_cluster_size"`
+	MedianClusterSize             float64           `json:"median_cluster_size"`
+	ClusterSizeBuckets            map[string]int    `json:"cluster_size_buckets"`
+	AveragePurity                 float64           `json:"average_purity"`
+	AverageConsistency            float64           `json:"average_consistency"`
+	AverageConnectivity           float64           `json:"average_connectivity"`
+	PeopleInMultipleClusters      int               `json:"people_in_multiple_clusters"`
+	PeopleInOneCluster            int               `json:"people_in_one_cluster"`
+	PeoplePerMultiFaceCluster     []HistogramBucket `json:"people_per_multi_face_cluster_histogram,omitempty"`
+	PeoplePerMixedCluster         []HistogramBucket `json:"people_per_mixed_cluster_histogram,omitempty"`
+	FacesPerCluster               []HistogramBucket `json:"faces_per_cluster_histogram,omitempty"`
 }
 
 type CrossCollection struct {
@@ -266,7 +278,7 @@ func Build(ctx context.Context, database *sql.DB, options Options) (Report, erro
 	if options.IncludeTotals {
 		totals := buildScopeReport(paths, faces, allScope, assignments, people, references, dispositions, candidates, recommendations, possibleTargets, possibleRows, clusters)
 		report.Totals = &totals
-		report.CrossCollection = buildCrossCollection(clusters, faces, paths, allScope)
+		report.CrossCollection = buildCrossCollection(clusters, faces, paths, allScope, collections)
 	}
 	if options.IncludeSections {
 		for _, collection := range collections {
@@ -638,6 +650,21 @@ func buildScopeReport(paths []pathRecord, faces []faceRecord, scope scopeData, a
 		}
 	}
 	r.Photos.PhotoAssets = len(assetSet)
+	assetCollections := map[string]map[string]bool{}
+	for _, p := range paths {
+		if !p.Active {
+			continue
+		}
+		if assetCollections[p.AssetID] == nil {
+			assetCollections[p.AssetID] = map[string]bool{}
+		}
+		assetCollections[p.AssetID][p.CollectionID] = true
+	}
+	for assetID := range assetSet {
+		if len(assetCollections[assetID]) > 1 {
+			r.Photos.MultipleCollections++
+		}
+	}
 	for assetID := range assetSet {
 		switch assetStatuses[assetID] {
 		case "completed":
@@ -675,9 +702,9 @@ func buildScopeReport(paths []pathRecord, faces []faceRecord, scope scopeData, a
 		}
 		r.Recognition.AssignmentByCandidateAvailability[availability][state]++
 		if a.PersonID != "" {
-			r.Faces.LinkedFaces++
+			r.Faces.AssignedFaces++
 		} else {
-			r.Faces.UnlinkedFaces++
+			r.Faces.UnassignedFaces++
 		}
 		if candidates[f.ID].FaceID != "" {
 			r.Recognition.FacesWithCandidates++
@@ -735,35 +762,67 @@ func buildScopeReport(paths []pathRecord, faces []faceRecord, scope scopeData, a
 		}
 	}
 	for id, p := range people {
-		if p.Provisional {
-			r.People.ProvisionalPeople++
-		}
 		if linked[id] {
 			r.People.PeopleWithFaces++
+			if p.Provisional {
+				r.People.ProvisionalPeople++
+			}
 			if p.Name != "" {
 				r.People.NamedPeople++
 			} else {
 				r.People.UnnamedPeople++
 			}
+		} else if p.Provisional {
+			r.People.ProvisionalPeopleWithoutFaces++
 		}
 	}
 	r.People.PeopleRecords = len(people)
 	r.People.PeopleWithoutFaces = len(people) - r.People.PeopleWithFaces
-	for _, p := range people {
-		if p.Provisional && !linked[p.ID] {
-			r.People.ProvisionalPeopleWithoutFaces++
-		}
-	}
-	r.People.ProvisionalPeopleWithFaces = 0
-	for id := range linked {
-		if people[id].Provisional {
-			r.People.ProvisionalPeopleWithFaces++
-		}
-	}
-	r.People.ProvisionalPeopleWithoutFaces = r.People.ProvisionalPeople - r.People.ProvisionalPeopleWithFaces
+	r.People.ProvisionalPeopleWithFaces = r.People.ProvisionalPeople
 	r.People.PeopleWithUserFaces = len(user)
 	r.People.PeopleWithSystemFaces = len(system)
 	r.People.PeopleWithProvisionalFaces = len(prov)
+
+	peopleClusters := map[string]map[string]bool{}
+	peopleFaces := map[string]int{}
+	clusterPeopleCounts := map[string]int{}
+	clusterFaceCounts := map[string]int{}
+	clusterMixed := map[string]bool{}
+	for _, c := range clusters {
+		people := map[string]bool{}
+		facesInScope := 0
+		for _, faceID := range c.FaceIDs {
+			if !scope.FaceIDs[faceID] {
+				continue
+			}
+			facesInScope++
+			assignment := assignments[faceID]
+			if assignment.PersonID != "" {
+				people[assignment.PersonID] = true
+				if peopleClusters[assignment.PersonID] == nil {
+					peopleClusters[assignment.PersonID] = map[string]bool{}
+				}
+				peopleClusters[assignment.PersonID][c.ID] = true
+				peopleFaces[assignment.PersonID]++
+			}
+		}
+		if facesInScope == 0 {
+			continue
+		}
+		clusterFaceCounts[c.ID] = facesInScope
+		clusterPeopleCounts[c.ID] = len(people)
+		clusterMixed[c.ID] = c.Mixed
+	}
+	peopleHistogramCounts := map[int]int{}
+	peopleHistogramFaces := map[int]int{}
+	for personID, clustersForPerson := range peopleClusters {
+		count := len(clustersForPerson)
+		if count > 1 {
+			peopleHistogramCounts[count]++
+			peopleHistogramFaces[count] += peopleFaces[personID]
+		}
+	}
+	r.People.PeopleClusterHistogram = makeHistogram(peopleHistogramCounts, peopleHistogramFaces, r.People.PeopleWithFaces, true)
 	refPeople := map[string]bool{}
 	for face, person := range references {
 		if scope.FaceIDs[face] {
@@ -902,15 +961,167 @@ func buildScopeReport(paths []pathRecord, faces []faceRecord, scope scopeData, a
 			r.Clustering.PeopleInOneCluster++
 		}
 	}
+	peoplePerMultiFace := map[int]int{}
+	peoplePerMixed := map[int]int{}
+	for clusterID, peopleCount := range clusterPeopleCounts {
+		if clusterFaceCounts[clusterID] > 1 {
+			peoplePerMultiFace[peopleCount]++
+		}
+		if clusterMixed[clusterID] {
+			peoplePerMixed[peopleCount]++
+		}
+	}
+	r.Clustering.PeoplePerMultiFaceCluster = makeHistogram(peoplePerMultiFace, nil, r.Clustering.MultiFaceClusters, true)
+	r.Clustering.PeoplePerMixedCluster = makeHistogram(peoplePerMixed, nil, r.Clustering.MixedClusters, true)
+	r.Clustering.FacesPerCluster = makeFaceClusterHistogram(clusterFaceCounts)
 	return r
 }
 
-func buildCrossCollection(clusters []clusterRecord, faces []faceRecord, paths []pathRecord, scope scopeData) CrossCollection {
+func makeHistogram(counts, faceTotals map[int]int, denominator int, omitOne bool) []HistogramBucket {
+	values := make([]int, 0, len(counts))
+	for value := range counts {
+		if omitOne && value == 1 {
+			continue
+		}
+		values = append(values, value)
+	}
+	sort.Ints(values)
+	result := make([]HistogramBucket, 0, len(values))
+	for _, value := range values {
+		bucket := HistogramBucket{Label: fmt.Sprint(value), Count: counts[value]}
+		if faceTotals != nil {
+			bucket.Faces = faceTotals[value]
+		}
+		if denominator > 0 {
+			bucket.Percentage = float64(bucket.Count) * 100 / float64(denominator)
+		}
+		result = append(result, bucket)
+	}
+	return result
+}
+
+func makeFaceClusterHistogram(clusterFaceCounts map[string]int) []HistogramBucket {
+	counts := map[int]int{}
+	for _, faces := range clusterFaceCounts {
+		counts[faces]++
+	}
+	if len(counts) == 0 {
+		return nil
+	}
+	values := make([]int, 0, len(counts))
+	for value := range counts {
+		values = append(values, value)
+	}
+	sort.Ints(values)
+
+	// Keep isolated values above the low-count range visible. A gap at least
+	// half the preceding size identifies the large outliers without tying the
+	// report to today's maximum cluster size.
+	outliers := map[int]bool{}
+	for i := 1; i < len(values); i++ {
+		previous := values[i-1]
+		if values[i] > 16 && values[i]-previous >= reportMaxInt(16, previous/2) {
+			outliers[values[i]] = true
+		}
+	}
+
+	high := []HistogramBucket{}
+	rangeCounts := map[string]int{}
+	for _, value := range values {
+		if value <= 16 || outliers[value] {
+			continue
+		}
+		lower, upper := logarithmicRange(value)
+		label := fmt.Sprintf("%d-%d", lower, upper)
+		rangeCounts[label] += counts[value]
+	}
+	rangeLabels := make([]string, 0, len(rangeCounts))
+	for label := range rangeCounts {
+		rangeLabels = append(rangeLabels, label)
+	}
+	sort.Slice(rangeLabels, func(i, j int) bool {
+		return parseRangeLower(rangeLabels[i]) < parseRangeLower(rangeLabels[j])
+	})
+	for _, label := range rangeLabels {
+		high = append(high, HistogramBucket{Label: label, Count: rangeCounts[label]})
+	}
+	for _, value := range values {
+		if outliers[value] {
+			high = append(high, HistogramBucket{Label: fmt.Sprint(value), Count: counts[value]})
+		}
+	}
+	sort.Slice(high, func(i, j int) bool {
+		return parseRangeLower(high[i].Label) < parseRangeLower(high[j].Label)
+	})
+
+	lowValues := []int{}
+	for _, value := range values {
+		if value <= 16 {
+			lowValues = append(lowValues, value)
+		}
+	}
+	maxBuckets := 15
+	lowSlots := maxBuckets - len(high)
+	low := []HistogramBucket{}
+	if lowSlots >= len(lowValues) {
+		for _, value := range lowValues {
+			low = append(low, HistogramBucket{Label: fmt.Sprint(value), Count: counts[value]})
+		}
+	} else if lowSlots > 0 {
+		keep := lowSlots - 1
+		for _, value := range lowValues[:keep] {
+			low = append(low, HistogramBucket{Label: fmt.Sprint(value), Count: counts[value]})
+		}
+		start := lowValues[keep]
+		total := 0
+		for _, value := range lowValues[keep:] {
+			total += counts[value]
+		}
+		low = append(low, HistogramBucket{Label: fmt.Sprintf("%d-16", start), Count: total})
+	}
+
+	result := append(low, high...)
+	for i := range result {
+		result[i].Percentage = float64(result[i].Count) * 100 / float64(len(clusterFaceCounts))
+	}
+	return result
+}
+
+func logarithmicRange(value int) (int, int) {
+	lower := 17
+	upper := 32
+	for value > upper {
+		lower = upper + 1
+		upper *= 2
+	}
+	return lower, upper
+}
+
+func parseRangeLower(label string) int {
+	var lower int
+	if _, err := fmt.Sscanf(label, "%d", &lower); err != nil {
+		return 0
+	}
+	return lower
+}
+
+func reportMaxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func buildCrossCollection(clusters []clusterRecord, faces []faceRecord, paths []pathRecord, scope scopeData, collections []Collection) CrossCollection {
 	faceAsset := map[string]string{}
 	for _, f := range faces {
 		faceAsset[f.ID] = f.AssetID
 	}
 	assetCollections := map[string]map[string]bool{}
+	collectionNames := map[string]string{}
+	for _, collection := range collections {
+		collectionNames[collection.ID] = collection.Name
+	}
 	for _, p := range paths {
 		if p.Active && scope.CollectionIDs[p.CollectionID] {
 			if assetCollections[p.AssetID] == nil {
@@ -942,10 +1153,14 @@ func buildCrossCollection(clusters []clusterRecord, faces []faceRecord, paths []
 		}
 		names := make([]string, 0, len(set))
 		for id := range set {
-			names = append(names, id)
+			name := collectionNames[id]
+			if name == "" {
+				name = id
+			}
+			names = append(names, name)
 		}
 		sort.Strings(names)
-		result.CombinationCounts[strings.Join(names, "+")]++
+		result.CombinationCounts[strings.Join(names, ", ")]++
 	}
 	return result
 }
