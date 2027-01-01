@@ -285,7 +285,7 @@ var commandHelp = map[string]helpTopic{
 	"worker":     {Usage: "whothatface worker", Description: "Run the background worker loop for queued analysis and recognition jobs."},
 	"people":     {Usage: "whothatface people <get|list|create|representative> [options]", Description: "Inspect, list, or create people records and representative images.", Options: "get: --person-id; list: --limit N --page N; create: --name NAME [--provisional]; representative: --person-id ID [--face-id ID|--clear] --yes"},
 	"face":       {Usage: "whothatface face <get|list|candidates|assign|disposition|reference> [options]", Description: "Inspect or change faces, including assignments, possible candidates, dispositions, and reference status.", Options: "get: --face-id; list: --limit N --page N; candidates: --face-id ID; assign: --face-id ID --person-id ID --state STATE; disposition: --face-id ID --disposition VALUE; reference: --face-id ID --person-id ID --reference; changes require --yes"},
-	"cluster":    {Usage: "whothatface cluster <run|get|list|review> [options]", Description: "Run grouping, list or inspect clusters, and review clusters.", Options: "run: [--collection-id ID]; get/review: --cluster-id ID; list: [--run-id ID] --limit N --page N; review changes require --yes"},
+	"cluster":    {Usage: "whothatface cluster <run|compare|get|list|review> [options]", Description: "Run grouping, compare runs, list or inspect clusters, and review clusters.", Options: "run: [--collection-id ID] [--algorithm-version VERSION] [--clustering-k N] [--dry-run]; compare: --base-run-id ID --candidate-run-id ID --format text|json|csv; get/review: --cluster-id ID; list: [--run-id ID] --limit N --page N; review changes require --yes"},
 	"candidate":  {Usage: "whothatface candidate run <get|list|status> [options]", Description: "Inspect possible face-candidate discovery runs.", Options: "list: --limit N --page N; get/status: --run-id ID"},
 	"search":     {Usage: "whothatface search [options]", Description: "Search photos by person, directory, capture date, and assignment state.", Options: "--person-id ID --directory PATH --from DATE --until DATE [--include-provisional]"},
 	"chart":      {Usage: "whothatface chart [options]", Description: "Create score histograms for faces and clusters in active clustering runs.", Options: "--all; --collection-id ID (repeatable or comma-separated); --format text|markdown|json"},
@@ -2458,16 +2458,78 @@ func clusterRunCommand(ctx context.Context, application *app.App, args []string,
 
 func clusterCommand(ctx context.Context, application *app.App, args []string, jsonOutput bool, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("cluster requires run, get, list, or review")
+		return fmt.Errorf("cluster requires run, compare, get, list, or review")
+	}
+	if args[0] == "compare" {
+		flags := flag.NewFlagSet("cluster compare", flag.ContinueOnError)
+		flags.SetOutput(stderr)
+		baseID := flags.String("base-run-id", "", "base completed run ID")
+		candidateID := flags.String("candidate-run-id", "", "candidate completed run ID")
+		format := flags.String("format", "", "text, json, or csv")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *baseID == "" || *candidateID == "" {
+			return fmt.Errorf("cluster compare requires --base-run-id and --candidate-run-id")
+		}
+		comparison, err := clustering.CompareRuns(ctx, application.DB, *baseID, *candidateID)
+		if err != nil {
+			return err
+		}
+		if *format == "" && jsonOutput {
+			*format = "json"
+		}
+		if *format == "" {
+			*format = "text"
+		}
+		switch *format {
+		case "json":
+			return writeJSON(stdout, envelope("cluster compare", comparison))
+		case "csv":
+			writer := csv.NewWriter(stdout)
+			if err := writer.Write([]string{"face_id", "source_cluster_key", "destination_cluster_key", "source_size", "destination_size", "classification"}); err != nil {
+				return err
+			}
+			for _, movement := range comparison.Movements {
+				if err := writer.Write([]string{movement.FaceID, movement.SourceClusterKey, movement.DestinationClusterKey, strconv.Itoa(movement.SourceSize), strconv.Itoa(movement.DestinationSize), movement.Classification}); err != nil {
+					return err
+				}
+			}
+			writer.Flush()
+			return writer.Error()
+		case "text":
+			fmt.Fprintf(stdout, "Base run: %s (%s)\nCandidate run: %s (%s)\nCommon faces: %d\nOnly in base: %d\nOnly in candidate: %d\nBase clusters: %d\nCandidate clusters: %d\nUnchanged faces: %d\nMoved faces: %d\nNewly clustered: %d\nNo longer clustered: %d\nSplits: %d\nMerges: %d\n", comparison.BaseRun.ID, comparison.BaseRun.Status, comparison.CandidateRun.ID, comparison.CandidateRun.Status, comparison.CommonFaces, comparison.FacesOnlyInBase, comparison.FacesOnlyInCandidate, comparison.BaseClusters, comparison.CandidateClusters, comparison.UnchangedFaces, comparison.MovedFaces, comparison.NewlyClusteredFaces, comparison.NoLongerClusteredFaces, comparison.Splits, comparison.Merges)
+			return nil
+		default:
+			return fmt.Errorf("unsupported comparison format %q", *format)
+		}
 	}
 	if args[0] == "run" {
-		if len(args) > 1 && (args[1] == "get" || args[1] == "list" || args[1] == "status") {
+		if len(args) > 1 && (args[1] == "get" || args[1] == "list" || args[1] == "status" || args[1] == "accept") {
+			if args[1] == "accept" {
+				flags := flag.NewFlagSet("cluster run accept", flag.ContinueOnError)
+				flags.SetOutput(stderr)
+				runID := flags.String("run-id", "", "completed candidate run ID")
+				if err := flags.Parse(args[2:]); err != nil {
+					return err
+				}
+				if *runID == "" {
+					return fmt.Errorf("cluster run accept requires --run-id")
+				}
+				if err := clustering.NewProcessor(application.DB, application.Config.ClusteringConfig).Accept(ctx, *runID); err != nil {
+					return err
+				}
+				return writeCommandResult(stdout, jsonOutput, "cluster run accept", map[string]string{"run_id": *runID, "status": "active"})
+			}
 			return clusterRunCommand(ctx, application, args[1:], jsonOutput, stdout, stderr)
 		}
 		flags := flag.NewFlagSet("cluster run", flag.ContinueOnError)
 		flags.SetOutput(stderr)
 		collectionID := flags.String("collection-id", "", "collection ID used for the per-collection search method")
 		scope := flags.String("scope", "all", "clustering scope; only all is currently supported")
+		algorithmVersion := flags.String("algorithm-version", "", "algorithm version override")
+		clusteringK := flags.Int("clustering-k", 0, "k override for this run")
+		dryRun := flags.Bool("dry-run", false, "persist a completed candidate without applying it")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -2480,11 +2542,17 @@ func clusterCommand(ctx context.Context, application *app.App, args []string, js
 		if *scope != "all" {
 			return fmt.Errorf("cluster run only supports --scope all until subset invalidation is implemented")
 		}
-		runID, err := clustering.NewProcessor(application.DB, settings).Run(ctx, "all")
+		if *algorithmVersion != "" && *algorithmVersion != clustering.AlgorithmMutualKNNV1 && *algorithmVersion != clustering.AlgorithmMutualKNNV2AnchorSafe {
+			return fmt.Errorf("unsupported clustering algorithm version %q", *algorithmVersion)
+		}
+		if *clusteringK < 0 {
+			return fmt.Errorf("clustering-k must be positive")
+		}
+		runID, err := clustering.NewProcessor(application.DB, settings).RunWithOptions(ctx, "all", clustering.RunOptions{AlgorithmVersion: *algorithmVersion, K: *clusteringK, DryRun: *dryRun})
 		if err != nil {
 			return err
 		}
-		return writeCommandResult(stdout, jsonOutput, "cluster run", map[string]string{"run_id": runID, "neighbor_search_method": settings.NeighborSearchMethod})
+		return writeCommandResult(stdout, jsonOutput, "cluster run", map[string]any{"run_id": runID, "neighbor_search_method": settings.NeighborSearchMethod, "dry_run": *dryRun})
 	}
 	if args[0] == "list" {
 		flags := flag.NewFlagSet("cluster list", flag.ContinueOnError)

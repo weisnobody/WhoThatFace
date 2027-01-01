@@ -86,8 +86,8 @@ func (s RunStore) Activate(ctx context.Context, runID string) error {
 	if err := tx.QueryRowContext(ctx, "SELECT status FROM clustering_runs WHERE id = ?", runID).Scan(&status); err != nil {
 		return err
 	}
-	if status != "completed" && status != "active" {
-		return fmt.Errorf("clustering run %q is not complete", runID)
+	if status != "completed" {
+		return fmt.Errorf("clustering run %q is not a completed candidate", runID)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE clustering_runs SET status = 'superseded', superseded_by = ? WHERE status = 'active' AND id <> ?`, runID, runID); err != nil {
 		return err

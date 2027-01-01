@@ -277,6 +277,9 @@ Clustering can be re run by the worker, or explicitly for an investigation:
 "$APP" --config "$CONFIG" cluster run list
 "$APP" --config "$CONFIG" cluster run get --run-id RUN_ID
 "$APP" --config "$CONFIG" cluster run status --run-id RUN_ID
+"$APP" --config "$CONFIG" cluster run --algorithm-version mutual-knn-v2-anchor-safe --clustering-k 10 --dry-run
+"$APP" --config "$CONFIG" cluster run accept --run-id RUN_ID
+"$APP" --config "$CONFIG" cluster compare --base-run-id BASE_ID --candidate-run-id CANDIDATE_ID --format text
 "$APP" --config "$CONFIG" cluster list
 "$APP" --config "$CONFIG" cluster get --cluster-id CLUSTER_ID
 ```

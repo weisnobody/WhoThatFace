@@ -898,6 +898,18 @@ New clustering runs may place faces into different clusters, but existing user
 assignments and audit history remain unchanged. User-facing merge and split
 operations remain deferred.
 
+Clustering run metadata records the explicit algorithm version, `k`, neighbor
+search method, thresholds, scope, and input face set. The supported algorithm
+versions are `mutual-knn-v1` and `mutual-knn-v2-anchor-safe`; the latter adds a
+known-identity anchor guard while v1 remains reproducible legacy behavior.
+Dry-run candidates are completed and immutable but do not affect assignments,
+provisional people, recommendations, or active-run state. An administrator
+must explicitly accept a completed candidate before it becomes active.
+Two completed runs can be compared by common face IDs. Comparison reports
+input differences, partition overlaps, splits, merges, and per-face movement;
+historical metrics are calculated from stored memberships rather than current
+assignment state.
+
 User assignments, unknown/ambiguous decisions, don't-track decisions, and
 reference selections are independent of clustering runs and carry forward.
 Provisional person associations are tied to the run that produced them and

@@ -26,8 +26,21 @@ type Config struct {
 	RecognitionThresholds recognition.Thresholds
 }
 
+const (
+	AlgorithmMutualKNNV1           = "mutual-knn-v1"
+	AlgorithmMutualKNNV2AnchorSafe = "mutual-knn-v2-anchor-safe"
+)
+
+func AlgorithmVersions() []string {
+	return []string{AlgorithmMutualKNNV1, AlgorithmMutualKNNV2AnchorSafe}
+}
+
+func validAlgorithmVersion(value string) bool {
+	return value == AlgorithmMutualKNNV1 || value == AlgorithmMutualKNNV2AnchorSafe
+}
+
 func DefaultConfig() Config {
-	return Config{K: 40, SimilarityThreshold: 0.45, AlgorithmVersion: "mutual-knn-v1", NeighborSearchMethod: "exact", CandidateScope: "all", RecognitionThresholds: recognition.DefaultThresholds()}
+	return Config{K: 40, SimilarityThreshold: 0.45, AlgorithmVersion: AlgorithmMutualKNNV1, NeighborSearchMethod: "exact", CandidateScope: "all", RecognitionThresholds: recognition.DefaultThresholds()}
 }
 
 type Neighbor struct {
@@ -113,6 +126,15 @@ func GroupContext(ctx context.Context, faces []Face, config Config) (Result, err
 	if config.SimilarityThreshold < 0 || config.SimilarityThreshold > 1 {
 		return Result{}, fmt.Errorf("similarity threshold must be between 0 and 1")
 	}
+	if config.AlgorithmVersion == "" {
+		// Preserve the package-level historical behavior for callers that
+		// construct Config literals; resolved application configuration always
+		// supplies the explicit v1 default.
+		config.AlgorithmVersion = AlgorithmMutualKNNV2AnchorSafe
+	}
+	if !validAlgorithmVersion(config.AlgorithmVersion) {
+		return Result{}, fmt.Errorf("unsupported clustering algorithm version %q", config.AlgorithmVersion)
+	}
 	if config.NeighborSearchMethod == "" {
 		config.NeighborSearchMethod = "exact"
 	}
@@ -176,10 +198,9 @@ func GroupContext(ctx context.Context, faces []Face, config Config) (Result, err
 		}
 		for _, neighbor := range list {
 			otherIndex := indices[neighbor.FaceID]
-			// Do not create a bridge between two faces that current assignment
-			// evidence already identifies as different people. Unknown faces
-			// remain eligible to connect to either side for later review.
-			if faces[index].PersonID != "" && faces[otherIndex].PersonID != "" && faces[index].PersonID != faces[otherIndex].PersonID {
+			// v2 treats known assignments as fixed identity anchors. v1 retains
+			// the historical mutual-kNN behavior, including mixed clusters.
+			if config.AlgorithmVersion == AlgorithmMutualKNNV2AnchorSafe && faces[index].PersonID != "" && faces[otherIndex].PersonID != "" && faces[index].PersonID != faces[otherIndex].PersonID {
 				continue
 			}
 			if !containsNeighbor(neighbors[otherIndex], faces[index].ID) || faces[index].ID >= neighbor.FaceID {

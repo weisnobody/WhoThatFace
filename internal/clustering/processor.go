@@ -22,6 +22,14 @@ type Processor struct {
 	config Config
 }
 
+// RunOptions controls a single clustering execution. Overrides are applied
+// only to this run and are recorded in its immutable metadata.
+type RunOptions struct {
+	AlgorithmVersion string
+	K                int
+	DryRun           bool
+}
+
 func NewProcessor(database *sql.DB, config Config) Processor {
 	return Processor{db: database, store: NewRunStore(database), config: config}
 }
@@ -33,14 +41,101 @@ func (p Processor) Run(ctx context.Context, scope string) (string, error) {
 	if scope != "" && scope != "all" {
 		return "", fmt.Errorf("clustering only supports scope all until subset invalidation is implemented")
 	}
-	return p.run(ctx, "all", nil)
+	return p.run(ctx, "all", nil, RunOptions{})
+}
+
+func (p Processor) RunWithOptions(ctx context.Context, scope string, options RunOptions) (string, error) {
+	if scope != "" && scope != "all" {
+		return "", fmt.Errorf("clustering only supports scope all until subset invalidation is implemented")
+	}
+	return p.run(ctx, "all", nil, options)
+}
+
+// Accept promotes a completed dry-run candidate exactly once. It is the only
+// path that turns candidate memberships into current assignments.
+func (p Processor) Accept(ctx context.Context, runID string) error {
+	var status string
+	if err := p.db.QueryRowContext(ctx, `SELECT status FROM clustering_runs WHERE id = ?`, runID).Scan(&status); err != nil {
+		return err
+	}
+	if status != "completed" {
+		return fmt.Errorf("clustering run %q is not a completed candidate", runID)
+	}
+	rows, err := p.db.QueryContext(ctx, `SELECT c.id, COALESCE(c.proposed_person_id, ''), c.is_mixed, c.purity, c.connectivity, cm.face_id FROM clusters c JOIN cluster_memberships cm ON cm.cluster_id = c.id WHERE c.clustering_run_id = ? ORDER BY c.id, cm.face_id`, runID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type group struct {
+		id                   string
+		person               string
+		mixed                int
+		purity, connectivity sql.NullFloat64
+		faces                []string
+	}
+	var groups []group
+	for rows.Next() {
+		var clusterID, person string
+		var mixed int
+		var purity, connectivity sql.NullFloat64
+		var faceID string
+		if err := rows.Scan(&clusterID, &person, &mixed, &purity, &connectivity, &faceID); err != nil {
+			return err
+		}
+		if len(groups) == 0 || groups[len(groups)-1].id != clusterID {
+			groups = append(groups, group{id: clusterID, person: person, mixed: mixed, purity: purity, connectivity: connectivity})
+		}
+		current := &groups[len(groups)-1]
+		current.faces = append(current.faces, faceID)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	store := review.NewStore(p.db)
+	for _, cluster := range groups {
+		if cluster.mixed != 0 {
+			continue
+		}
+		personID := cluster.person
+		if personID == "" {
+			personID, err = findOrCreateProvisionalPerson(ctx, p.db, cluster.faces)
+			if err != nil {
+				return err
+			}
+		}
+		for _, faceID := range cluster.faces {
+			current, currentErr := store.Current(ctx, faceID)
+			if currentErr == sql.ErrNoRows {
+				if err := store.InitializeFace(ctx, faceID, review.Actor{Type: "system"}); err != nil {
+					return err
+				}
+				current, currentErr = store.Current(ctx, faceID)
+			}
+			if currentErr != nil || current.State == review.AssignedUser {
+				continue
+			}
+			purity, connectivity := nullableFloat64(cluster.purity), nullableFloat64(cluster.connectivity)
+			if _, err := store.Assign(ctx, faceID, personID, review.Provisional, review.Actor{Type: "system"}, review.Evidence{ClusteringRunID: runID, Purity: purity, Connectivity: connectivity}, "cluster-accepted"); err != nil {
+				return err
+			}
+		}
+	}
+	return p.store.Activate(ctx, runID)
+}
+
+func nullableFloat64(value sql.NullFloat64) *float32 {
+	if !value.Valid {
+		return nil
+	}
+	converted := float32(value.Float64)
+	return &converted
 }
 
 func (p Processor) RunFaces(ctx context.Context, faceIDs []string) (string, error) {
 	return "", fmt.Errorf("subset clustering is not available until active-run invalidation is implemented")
 }
 
-func (p Processor) run(ctx context.Context, scope string, faceIDs []string) (string, error) {
+func (p Processor) run(ctx context.Context, scope string, faceIDs []string, options RunOptions) (string, error) {
 	if scope == "" {
 		scope = "all"
 	}
@@ -87,11 +182,24 @@ func (p Processor) run(ctx context.Context, scope string, faceIDs []string) (str
 	for _, face := range faces {
 		inputFaceIDs = append(inputFaceIDs, face.ID)
 	}
-	runID, err := p.store.CreateRun(ctx, p.config, scope, inputFaceIDs)
+	runConfig := p.config
+	if options.AlgorithmVersion != "" {
+		runConfig.AlgorithmVersion = options.AlgorithmVersion
+	}
+	if options.K != 0 {
+		runConfig.K = options.K
+	}
+	if runConfig.K <= 0 {
+		return "", fmt.Errorf("k must be positive")
+	}
+	if runConfig.AlgorithmVersion == "" {
+		runConfig.AlgorithmVersion = AlgorithmMutualKNNV1
+	}
+	runID, err := p.store.CreateRun(ctx, runConfig, scope, inputFaceIDs)
 	if err != nil {
 		return "", err
 	}
-	result, err := GroupContext(ctx, faces, p.config)
+	result, err := GroupContext(ctx, faces, runConfig)
 	if err != nil {
 		return "", err
 	}
@@ -109,7 +217,7 @@ func (p Processor) run(ctx context.Context, scope string, faceIDs []string) (str
 			for personID := range personIDs {
 				cluster.ProposedPersonID = personID
 			}
-		} else if len(personIDs) == 0 && !cluster.Mixed {
+		} else if len(personIDs) == 0 && !cluster.Mixed && !options.DryRun {
 			personID, createErr := findOrCreateProvisionalPerson(ctx, p.db, cluster.FaceIDs)
 			if createErr != nil {
 				return "", createErr
@@ -139,6 +247,9 @@ func (p Processor) run(ctx context.Context, scope string, faceIDs []string) (str
 	}
 	if err := p.store.PersistResult(ctx, runID, result); err != nil {
 		return "", err
+	}
+	if options.DryRun {
+		return runID, nil
 	}
 	for _, cluster := range result.Clusters {
 		if cluster.ProposedPersonID == "" || cluster.Mixed {

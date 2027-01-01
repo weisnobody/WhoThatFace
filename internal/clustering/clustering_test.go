@@ -48,6 +48,27 @@ func TestGroupReportsMixedCluster(t *testing.T) {
 	}
 }
 
+func TestAlgorithmVersionsKeepLegacyAndAnchorSafeBehaviorDistinct(t *testing.T) {
+	faces := []Face{
+		{ID: "a", Embedding: []float32{1, 0}, PersonID: "alice"},
+		{ID: "b", Embedding: []float32{.99, .1}, PersonID: "bob"},
+	}
+	legacy, err := Group(faces, Config{K: 1, SimilarityThreshold: .9, AlgorithmVersion: AlgorithmMutualKNNV1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(legacy.Clusters) != 1 || !legacy.Clusters[0].Mixed {
+		t.Fatalf("v1 = %+v, want legacy mixed cluster", legacy.Clusters)
+	}
+	guarded, err := Group(faces, Config{K: 1, SimilarityThreshold: .9, AlgorithmVersion: AlgorithmMutualKNNV2AnchorSafe})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(guarded.Clusters) != 2 {
+		t.Fatalf("v2 = %+v, want conflicting anchors separated", guarded.Clusters)
+	}
+}
+
 func TestGroupAllowsUnknownFaceToConnectToKnownFace(t *testing.T) {
 	result, err := Group([]Face{
 		{ID: "known", Embedding: []float32{1, 0}, PersonID: "alice"},

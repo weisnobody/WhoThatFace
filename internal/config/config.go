@@ -45,6 +45,7 @@ type File struct {
 	AnalysisMaxWidthOverride              int     `json:"analysis_max_width_override,omitempty"`
 	AnalysisMaxHeightOverride             int     `json:"analysis_max_height_override,omitempty"`
 	NeighborSearchMethod                  string  `json:"neighbor_search_method,omitempty"`
+	ClusteringAlgorithmVersion            string  `json:"clustering_algorithm_version,omitempty"`
 	RecognitionHighSimilarity             float32 `json:"recognition_high_similarity,omitempty"`
 	RecognitionDirectAssignmentSimilarity float32 `json:"recognition_direct_assignment_similarity,omitempty"`
 	RecognitionMediumSimilarity           float32 `json:"recognition_medium_similarity,omitempty"`
@@ -73,27 +74,28 @@ type File struct {
 
 // Resolved is the complete configuration used by application services.
 type Resolved struct {
-	ConfigFile                string
-	RuntimeDataRoot           string
-	DatabasePath              string
-	ModelRoot                 string
-	PythonPath                string
-	Provider                  string
-	ServeAddress              string
-	LogRoot                   string
-	TempRoot                  string
-	ExportRoot                string
-	BackupRoot                string
-	AnalysisMaxPixels         int64
-	AnalysisMaxWidth          int
-	AnalysisMaxHeight         int
-	AnalysisMaxPixelsOverride int64
-	AnalysisMaxWidthOverride  int
-	AnalysisMaxHeightOverride int
-	NeighborSearchMethod      string
-	RecognitionThresholds     recognition.Thresholds
-	ClusteringConfig          clustering.Config
-	PossibleCandidates        candidates.Config
+	ConfigFile                 string
+	RuntimeDataRoot            string
+	DatabasePath               string
+	ModelRoot                  string
+	PythonPath                 string
+	Provider                   string
+	ServeAddress               string
+	LogRoot                    string
+	TempRoot                   string
+	ExportRoot                 string
+	BackupRoot                 string
+	AnalysisMaxPixels          int64
+	AnalysisMaxWidth           int
+	AnalysisMaxHeight          int
+	AnalysisMaxPixelsOverride  int64
+	AnalysisMaxWidthOverride   int
+	AnalysisMaxHeightOverride  int
+	NeighborSearchMethod       string
+	ClusteringAlgorithmVersion string
+	RecognitionThresholds      recognition.Thresholds
+	ClusteringConfig           clustering.Config
+	PossibleCandidates         candidates.Config
 }
 
 // DefaultConfigFile returns the default configuration file for the current
@@ -228,6 +230,18 @@ func Load(configPath string) (Resolved, error) {
 	if settings.ClusteringCandidateScope != "" {
 		clusteringConfig.CandidateScope = settings.ClusteringCandidateScope
 	}
+	if settings.ClusteringAlgorithmVersion != "" {
+		clusteringConfig.AlgorithmVersion = settings.ClusteringAlgorithmVersion
+	}
+	if clusteringConfig.K <= 0 {
+		return Resolved{}, fmt.Errorf("clustering_k must be positive")
+	}
+	if clusteringConfig.SimilarityThreshold < 0 || clusteringConfig.SimilarityThreshold > 1 {
+		return Resolved{}, fmt.Errorf("clustering_similarity_threshold must be between 0 and 1")
+	}
+	if clusteringConfig.AlgorithmVersion != clustering.AlgorithmMutualKNNV1 && clusteringConfig.AlgorithmVersion != clustering.AlgorithmMutualKNNV2AnchorSafe {
+		return Resolved{}, fmt.Errorf("unsupported clustering_algorithm_version %q (available: %s)", clusteringConfig.AlgorithmVersion, strings.Join(clustering.AlgorithmVersions(), ", "))
+	}
 	clusteringConfig.NeighborSearchMethod = searchMethod(settings.NeighborSearchMethod)
 	clusteringConfig.RecognitionThresholds = thresholds
 	possibleConfig := candidates.DefaultConfig()
@@ -290,27 +304,28 @@ func Load(configPath string) (Resolved, error) {
 		provider = defaultProvider
 	}
 	return Resolved{
-		ConfigFile:                configPath,
-		RuntimeDataRoot:           root,
-		DatabasePath:              resolvePath(settings.DatabasePath, root, defaultDatabase),
-		ModelRoot:                 resolvePath(settings.ModelRoot, root, "models"),
-		PythonPath:                pythonPath,
-		Provider:                  provider,
-		ServeAddress:              serveAddress,
-		LogRoot:                   resolvePath(settings.LogRoot, root, "logs"),
-		TempRoot:                  resolvePath(settings.TempRoot, root, "tmp"),
-		ExportRoot:                resolvePath(settings.ExportRoot, root, "exports"),
-		BackupRoot:                resolvePath(settings.BackupRoot, root, "backups"),
-		AnalysisMaxPixels:         maxPixels,
-		AnalysisMaxWidth:          settings.AnalysisMaxWidth,
-		AnalysisMaxHeight:         settings.AnalysisMaxHeight,
-		AnalysisMaxPixelsOverride: maxPixelsOverride,
-		AnalysisMaxWidthOverride:  maxWidthOverride,
-		AnalysisMaxHeightOverride: maxHeightOverride,
-		NeighborSearchMethod:      searchMethod(settings.NeighborSearchMethod),
-		RecognitionThresholds:     thresholds,
-		ClusteringConfig:          clusteringConfig,
-		PossibleCandidates:        possibleConfig,
+		ConfigFile:                 configPath,
+		RuntimeDataRoot:            root,
+		DatabasePath:               resolvePath(settings.DatabasePath, root, defaultDatabase),
+		ModelRoot:                  resolvePath(settings.ModelRoot, root, "models"),
+		PythonPath:                 pythonPath,
+		Provider:                   provider,
+		ServeAddress:               serveAddress,
+		LogRoot:                    resolvePath(settings.LogRoot, root, "logs"),
+		TempRoot:                   resolvePath(settings.TempRoot, root, "tmp"),
+		ExportRoot:                 resolvePath(settings.ExportRoot, root, "exports"),
+		BackupRoot:                 resolvePath(settings.BackupRoot, root, "backups"),
+		AnalysisMaxPixels:          maxPixels,
+		AnalysisMaxWidth:           settings.AnalysisMaxWidth,
+		AnalysisMaxHeight:          settings.AnalysisMaxHeight,
+		AnalysisMaxPixelsOverride:  maxPixelsOverride,
+		AnalysisMaxWidthOverride:   maxWidthOverride,
+		AnalysisMaxHeightOverride:  maxHeightOverride,
+		NeighborSearchMethod:       searchMethod(settings.NeighborSearchMethod),
+		ClusteringAlgorithmVersion: clusteringConfig.AlgorithmVersion,
+		RecognitionThresholds:      thresholds,
+		ClusteringConfig:           clusteringConfig,
+		PossibleCandidates:         possibleConfig,
 	}, nil
 }
 
