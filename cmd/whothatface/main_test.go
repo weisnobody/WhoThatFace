@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/weisnobody/whothatface/internal/clustering"
 	"github.com/weisnobody/whothatface/internal/db"
 	"github.com/weisnobody/whothatface/internal/jobs"
 )
@@ -25,6 +26,60 @@ func TestHelpListsCommandsWithoutOpeningDatabase(t *testing.T) {
 		if !strings.Contains(output.String(), text) {
 			t.Errorf("help output is missing %q", text)
 		}
+	}
+}
+
+func TestRenderComparisonFormats(t *testing.T) {
+	comparison := clustering.Comparison{
+		CommonFaces: 1,
+		Movements:   []clustering.FaceMovement{{FaceID: "face-1", SourceClusterKey: "a", DestinationClusterKey: "b", SourceSize: 1, DestinationSize: 1, Classification: "moved"}},
+	}
+	for _, format := range []string{"text", "json", "csv"} {
+		var output bytes.Buffer
+		if err := renderComparison(&output, format, comparison); err != nil {
+			t.Fatalf("%s: %v", format, err)
+		}
+		if output.Len() == 0 {
+			t.Fatalf("%s output is empty", format)
+		}
+	}
+	var output bytes.Buffer
+	if err := renderComparison(&output, "invalid", comparison); err == nil {
+		t.Fatal("invalid format succeeded")
+	}
+}
+
+func TestClusterRunCLIValidatesOverridesAndDefaultsToDryRun(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	databasePath := filepath.Join(dir, "catalog.sqlite3")
+	database, err := db.Open(ctx, databasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(dir, "config.json")
+	configData, err := json.Marshal(map[string]string{"runtime_data_root": dir, "database_path": databasePath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, configData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(ctx, []string{"--config", configPath, "cluster", "run", "--algorithm-version", "invalid"}, &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
+		t.Fatal("invalid algorithm version accepted")
+	}
+	if err := run(ctx, []string{"--config", configPath, "cluster", "run", "--clustering-k", "0"}, &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
+		t.Fatal("zero clustering k accepted")
+	}
+	var output bytes.Buffer
+	if err := run(ctx, []string{"--config", configPath, "--json", "cluster", "run"}, &output, &output); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), `"dry_run": true`) {
+		t.Fatalf("default CLI output = %s", output.String())
 	}
 }
 

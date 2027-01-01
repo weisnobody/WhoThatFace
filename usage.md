@@ -277,7 +277,7 @@ Clustering can be re run by the worker, or explicitly for an investigation:
 "$APP" --config "$CONFIG" cluster run list
 "$APP" --config "$CONFIG" cluster run get --run-id RUN_ID
 "$APP" --config "$CONFIG" cluster run status --run-id RUN_ID
-"$APP" --config "$CONFIG" cluster run --algorithm-version mutual-knn-v2-anchor-safe --clustering-k 10 --dry-run
+"$APP" --config "$CONFIG" cluster run --algorithm-version mutual-knn-v2-anchor-safe --clustering-k 10
 "$APP" --config "$CONFIG" cluster run accept --run-id RUN_ID
 "$APP" --config "$CONFIG" cluster compare --base-run-id BASE_ID --candidate-run-id CANDIDATE_ID --format text
 "$APP" --config "$CONFIG" cluster list
@@ -287,6 +287,9 @@ Clustering can be re run by the worker, or explicitly for an investigation:
 `cluster run` returns a clustering-run ID. Use the `cluster run` commands to
 inspect that run; it is different from the cluster IDs returned by
 `cluster list --run-id RUN_ID`.
+
+CLI clustering runs are dry-run candidates by default. Use the acceptance
+command to promote a candidate after comparing it with another run.
 
 ## 7. Administration dashboard
 

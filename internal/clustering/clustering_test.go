@@ -31,7 +31,7 @@ func TestGroupReportsMixedCluster(t *testing.T) {
 		{ID: "a", Embedding: []float32{1, 0}, PersonID: "alice"},
 		{ID: "b", Embedding: []float32{0.99, 0.1}, PersonID: "bob"},
 	}
-	result, err := Group(faces, Config{K: 1, SimilarityThreshold: 0.9})
+	result, err := Group(faces, Config{K: 1, SimilarityThreshold: 0.9, AlgorithmVersion: AlgorithmMutualKNNV2AnchorSafe})
 	if err != nil {
 		t.Fatal(err)
 	}

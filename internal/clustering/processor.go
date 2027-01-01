@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/weisnobody/whothatface/internal/audit"
 	"github.com/weisnobody/whothatface/internal/id"
 	"github.com/weisnobody/whothatface/internal/recognition"
 	"github.com/weisnobody/whothatface/internal/representative"
@@ -27,6 +28,7 @@ type Processor struct {
 type RunOptions struct {
 	AlgorithmVersion string
 	K                int
+	KSet             bool
 	DryRun           bool
 }
 
@@ -54,14 +56,19 @@ func (p Processor) RunWithOptions(ctx context.Context, scope string, options Run
 // Accept promotes a completed dry-run candidate exactly once. It is the only
 // path that turns candidate memberships into current assignments.
 func (p Processor) Accept(ctx context.Context, runID string) error {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	var status string
-	if err := p.db.QueryRowContext(ctx, `SELECT status FROM clustering_runs WHERE id = ?`, runID).Scan(&status); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM clustering_runs WHERE id = ?`, runID).Scan(&status); err != nil {
 		return err
 	}
 	if status != "completed" {
 		return fmt.Errorf("clustering run %q is not a completed candidate", runID)
 	}
-	rows, err := p.db.QueryContext(ctx, `SELECT c.id, COALESCE(c.proposed_person_id, ''), c.is_mixed, c.purity, c.connectivity, cm.face_id FROM clusters c JOIN cluster_memberships cm ON cm.cluster_id = c.id WHERE c.clustering_run_id = ? ORDER BY c.id, cm.face_id`, runID)
+	rows, err := tx.QueryContext(ctx, `SELECT c.id, COALESCE(c.proposed_person_id, ''), c.is_mixed, c.purity, c.connectivity, cm.face_id FROM clusters c JOIN cluster_memberships cm ON cm.cluster_id = c.id WHERE c.clustering_run_id = ? ORDER BY c.id, cm.face_id`, runID)
 	if err != nil {
 		return err
 	}
@@ -91,36 +98,121 @@ func (p Processor) Accept(ctx context.Context, runID string) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
 	store := review.NewStore(p.db)
+	people := make(map[string]struct{})
+	var auditEvents []audit.Event
 	for _, cluster := range groups {
+		// Mixed clusters intentionally remain review-only, matching normal
+		// operational clustering behavior.
 		if cluster.mixed != 0 {
 			continue
 		}
 		personID := cluster.person
 		if personID == "" {
-			personID, err = findOrCreateProvisionalPerson(ctx, p.db, cluster.faces)
+			personID, err = findOrCreateProvisionalPersonTx(ctx, tx, cluster.faces)
 			if err != nil {
 				return err
 			}
 		}
+		people[personID] = struct{}{}
 		for _, faceID := range cluster.faces {
-			current, currentErr := store.Current(ctx, faceID)
-			if currentErr == sql.ErrNoRows {
-				if err := store.InitializeFace(ctx, faceID, review.Actor{Type: "system"}); err != nil {
-					return err
-				}
-				current, currentErr = store.Current(ctx, faceID)
-			}
-			if currentErr != nil || current.State == review.AssignedUser {
-				continue
-			}
 			purity, connectivity := nullableFloat64(cluster.purity), nullableFloat64(cluster.connectivity)
-			if _, err := store.Assign(ctx, faceID, personID, review.Provisional, review.Actor{Type: "system"}, review.Evidence{ClusteringRunID: runID, Purity: purity, Connectivity: connectivity}, "cluster-accepted"); err != nil {
+			state, assignedPerson, evidence, err := acceptedAssignment(ctx, tx, faceID, personID, runID, purity, connectivity, p.config.WithDefaults().RecognitionThresholds)
+			if err != nil {
 				return err
 			}
+			_, auditEvent, err := store.AssignInTx(ctx, tx, faceID, assignedPerson, state, review.Actor{Type: "system"}, evidence, "cluster-accepted")
+			if err != nil {
+				return err
+			}
+			auditEvents = append(auditEvents, auditEvent)
 		}
 	}
-	return p.store.Activate(ctx, runID)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := tx.ExecContext(ctx, `UPDATE clustering_runs SET status = 'superseded', superseded_by = ? WHERE status = 'active' AND id <> ?`, runID, runID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE clustering_runs SET status = 'active', accepted_at = ? WHERE id = ? AND status = 'completed'`, now, runID); err != nil {
+		return err
+	}
+	for _, event := range auditEvents {
+		if err := audit.RecordInTx(ctx, tx, event); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	thresholds := p.config.WithDefaults().RecognitionThresholds
+	recognitionProcessor := recognition.NewProcessor(p.db, thresholds)
+	for personID := range people {
+		if _, err := representative.NewStore(p.db).Ensure(ctx, personID); err != nil && !errors.Is(err, representative.ErrNoUsableFace) {
+			return err
+		}
+		if err := recognitionProcessor.RefreshRecommendations(ctx, personID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func acceptedAssignment(ctx context.Context, tx *sql.Tx, faceID, proposedPerson, runID string, purity, connectivity *float32, thresholds recognition.Thresholds) (review.AssignmentState, string, review.Evidence, error) {
+	var candidatePerson string
+	var candidate recognition.Candidate
+	err := tx.QueryRowContext(ctx, `SELECT person_id, similarity, margin, support_count, quality, detection_confidence FROM recognition_candidates WHERE face_id = ? ORDER BY created_at DESC, rank LIMIT 1`, faceID).Scan(&candidatePerson, &candidate.Similarity, &candidate.Margin, &candidate.Support, &candidate.Quality, &candidate.Detection)
+	state := review.Provisional
+	agreement := false
+	var agreementValue *bool
+	purityValue, connectivityValue := float32(0), float32(0)
+	if purity != nil {
+		purityValue = *purity
+	}
+	if connectivity != nil {
+		connectivityValue = *connectivity
+	}
+	if err == nil {
+		agreement = candidatePerson == proposedPerson
+		agreementValue = &agreement
+		candidate.PersonID = candidatePerson
+		candidate.Purity, candidate.Connectivity, candidate.References, candidate.Agreement = purityValue, connectivityValue, true, agreement
+		level := recognition.Classify(candidate, thresholds)
+		if level == recognition.EvidenceHigh && agreement {
+			state = review.AssignedSystem
+		}
+		if level == recognition.EvidenceManual && agreement {
+			state = review.Unknown
+		}
+	} else if err != sql.ErrNoRows {
+		return "", "", review.Evidence{}, err
+	}
+	assignedPerson := proposedPerson
+	if state == review.Unknown {
+		assignedPerson = ""
+	}
+	return state, assignedPerson, review.Evidence{ClusteringRunID: runID, Similarity: &candidate.Similarity, Margin: &candidate.Margin, Support: &candidate.Support, Quality: &candidate.Quality, Detection: &candidate.Detection, Purity: purity, Connectivity: connectivity, Agreement: agreementValue}, nil
+}
+
+func findOrCreateProvisionalPersonTx(ctx context.Context, tx *sql.Tx, faceIDs []string) (string, error) {
+	for _, faceID := range faceIDs {
+		var personID string
+		err := tx.QueryRowContext(ctx, `SELECT c.proposed_person_id FROM cluster_memberships cm JOIN clusters c ON c.id = cm.cluster_id JOIN clustering_runs r ON r.id = c.clustering_run_id JOIN people p ON p.id = c.proposed_person_id WHERE cm.face_id = ? AND r.status = 'active' AND p.is_provisional = 1 ORDER BY r.accepted_at DESC LIMIT 1`, faceID).Scan(&personID)
+		if err == nil && personID != "" {
+			return personID, nil
+		}
+		if err != sql.ErrNoRows {
+			return "", err
+		}
+	}
+	personID, err := id.NewUUIDv7()
+	if err != nil {
+		return "", err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err = tx.ExecContext(ctx, `INSERT INTO people (id, name, is_provisional, dont_track, created_at, updated_at) VALUES (?, NULL, 1, 0, ?, ?)`, personID, now, now)
+	return personID, err
 }
 
 func nullableFloat64(value sql.NullFloat64) *float32 {
@@ -182,18 +274,15 @@ func (p Processor) run(ctx context.Context, scope string, faceIDs []string, opti
 	for _, face := range faces {
 		inputFaceIDs = append(inputFaceIDs, face.ID)
 	}
-	runConfig := p.config
+	runConfig := p.config.WithDefaults()
 	if options.AlgorithmVersion != "" {
 		runConfig.AlgorithmVersion = options.AlgorithmVersion
 	}
-	if options.K != 0 {
+	if options.KSet || options.K != 0 {
 		runConfig.K = options.K
 	}
 	if runConfig.K <= 0 {
 		return "", fmt.Errorf("k must be positive")
-	}
-	if runConfig.AlgorithmVersion == "" {
-		runConfig.AlgorithmVersion = AlgorithmMutualKNNV1
 	}
 	runID, err := p.store.CreateRun(ctx, runConfig, scope, inputFaceIDs)
 	if err != nil {

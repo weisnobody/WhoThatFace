@@ -902,7 +902,7 @@ Clustering run metadata records the explicit algorithm version, `k`, neighbor
 search method, thresholds, scope, and input face set. The supported algorithm
 versions are `mutual-knn-v1` and `mutual-knn-v2-anchor-safe`; the latter adds a
 known-identity anchor guard while v1 remains reproducible legacy behavior.
-Dry-run candidates are completed and immutable but do not affect assignments,
+Experimental CLI runs are dry-run candidates by default. Dry-run candidates are completed and immutable but do not affect assignments,
 provisional people, recommendations, or active-run state. An administrator
 must explicitly accept a completed candidate before it becomes active.
 Two completed runs can be compared by common face IDs. Comparison reports

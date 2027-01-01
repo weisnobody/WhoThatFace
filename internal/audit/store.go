@@ -50,6 +50,23 @@ func (s Store) Record(ctx context.Context, event Event) error {
 	return err
 }
 
+func RecordInTx(ctx context.Context, tx *sql.Tx, event Event) error {
+	eventID, err := id.NewUUIDv7()
+	if err != nil {
+		return err
+	}
+	previous, err := marshalOptional(event.Previous)
+	if err != nil {
+		return err
+	}
+	current, err := marshalOptional(event.New)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO audit_events (id, account_id, action, entity_type, entity_id, target_event_id, previous_json, new_json, conflict, created_at) VALUES (?, NULLIF(?, ''), ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?)`, eventID, event.AccountID, event.Action, event.EntityType, event.EntityID, event.TargetEventID, previous, current, boolInt(event.Conflict), time.Now().UTC().Format(time.RFC3339Nano))
+	return err
+}
+
 func (s Store) Get(ctx context.Context, eventID string) (Record, error) {
 	var result Record
 	var previous, current sql.NullString

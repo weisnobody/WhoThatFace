@@ -427,7 +427,7 @@ The configured `clustering_algorithm_version` defaults to `mutual-knn-v1`.
 `mutual-knn-v2-anchor-safe` rejects mutual edges between faces with conflicting
 known identities. `clustering_k` is an independent setting. Explicit CLI runs
 may override either value with `--algorithm-version` and `--clustering-k`.
-Experimental runs use `--dry-run`, remain completed candidates, and do not
+Experimental CLI runs default to `--dry-run`, remain completed candidates, and do not
 create people, assignments, recommendations, or an active run until accepted.
 Use `cluster run accept --run-id ID` to promote one candidate exactly once.
 `cluster compare` compares two completed runs using their stored memberships

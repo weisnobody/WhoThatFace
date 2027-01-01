@@ -2482,27 +2482,7 @@ func clusterCommand(ctx context.Context, application *app.App, args []string, js
 		if *format == "" {
 			*format = "text"
 		}
-		switch *format {
-		case "json":
-			return writeJSON(stdout, envelope("cluster compare", comparison))
-		case "csv":
-			writer := csv.NewWriter(stdout)
-			if err := writer.Write([]string{"face_id", "source_cluster_key", "destination_cluster_key", "source_size", "destination_size", "classification"}); err != nil {
-				return err
-			}
-			for _, movement := range comparison.Movements {
-				if err := writer.Write([]string{movement.FaceID, movement.SourceClusterKey, movement.DestinationClusterKey, strconv.Itoa(movement.SourceSize), strconv.Itoa(movement.DestinationSize), movement.Classification}); err != nil {
-					return err
-				}
-			}
-			writer.Flush()
-			return writer.Error()
-		case "text":
-			fmt.Fprintf(stdout, "Base run: %s (%s)\nCandidate run: %s (%s)\nCommon faces: %d\nOnly in base: %d\nOnly in candidate: %d\nBase clusters: %d\nCandidate clusters: %d\nUnchanged faces: %d\nMoved faces: %d\nNewly clustered: %d\nNo longer clustered: %d\nSplits: %d\nMerges: %d\n", comparison.BaseRun.ID, comparison.BaseRun.Status, comparison.CandidateRun.ID, comparison.CandidateRun.Status, comparison.CommonFaces, comparison.FacesOnlyInBase, comparison.FacesOnlyInCandidate, comparison.BaseClusters, comparison.CandidateClusters, comparison.UnchangedFaces, comparison.MovedFaces, comparison.NewlyClusteredFaces, comparison.NoLongerClusteredFaces, comparison.Splits, comparison.Merges)
-			return nil
-		default:
-			return fmt.Errorf("unsupported comparison format %q", *format)
-		}
+		return renderComparison(stdout, *format, comparison)
 	}
 	if args[0] == "run" {
 		if len(args) > 1 && (args[1] == "get" || args[1] == "list" || args[1] == "status" || args[1] == "accept") {
@@ -2529,7 +2509,7 @@ func clusterCommand(ctx context.Context, application *app.App, args []string, js
 		scope := flags.String("scope", "all", "clustering scope; only all is currently supported")
 		algorithmVersion := flags.String("algorithm-version", "", "algorithm version override")
 		clusteringK := flags.Int("clustering-k", 0, "k override for this run")
-		dryRun := flags.Bool("dry-run", false, "persist a completed candidate without applying it")
+		dryRun := flags.Bool("dry-run", true, "persist a completed candidate without applying it (default: true)")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -2545,10 +2525,16 @@ func clusterCommand(ctx context.Context, application *app.App, args []string, js
 		if *algorithmVersion != "" && *algorithmVersion != clustering.AlgorithmMutualKNNV1 && *algorithmVersion != clustering.AlgorithmMutualKNNV2AnchorSafe {
 			return fmt.Errorf("unsupported clustering algorithm version %q", *algorithmVersion)
 		}
-		if *clusteringK < 0 {
+		kSet := false
+		flags.Visit(func(value *flag.Flag) {
+			if value.Name == "clustering-k" {
+				kSet = true
+			}
+		})
+		if kSet && *clusteringK <= 0 {
 			return fmt.Errorf("clustering-k must be positive")
 		}
-		runID, err := clustering.NewProcessor(application.DB, settings).RunWithOptions(ctx, "all", clustering.RunOptions{AlgorithmVersion: *algorithmVersion, K: *clusteringK, DryRun: *dryRun})
+		runID, err := clustering.NewProcessor(application.DB, settings).RunWithOptions(ctx, "all", clustering.RunOptions{AlgorithmVersion: *algorithmVersion, K: *clusteringK, KSet: kSet, DryRun: *dryRun})
 		if err != nil {
 			return err
 		}
@@ -2662,6 +2648,30 @@ func clusterCommand(ctx context.Context, application *app.App, args []string, js
 		return err
 	}
 	return writeCommandResult(stdout, jsonOutput, "cluster review", map[string]any{"cluster_id": *clusterID, "status": *status, "expected_version": *expectedVersion + 1})
+}
+
+func renderComparison(stdout io.Writer, format string, comparison clustering.Comparison) error {
+	switch format {
+	case "json":
+		return writeJSON(stdout, envelope("cluster compare", comparison))
+	case "csv":
+		writer := csv.NewWriter(stdout)
+		if err := writer.Write([]string{"face_id", "source_cluster_key", "destination_cluster_key", "source_size", "destination_size", "classification"}); err != nil {
+			return err
+		}
+		for _, movement := range comparison.Movements {
+			if err := writer.Write([]string{movement.FaceID, movement.SourceClusterKey, movement.DestinationClusterKey, strconv.Itoa(movement.SourceSize), strconv.Itoa(movement.DestinationSize), movement.Classification}); err != nil {
+				return err
+			}
+		}
+		writer.Flush()
+		return writer.Error()
+	case "text":
+		_, err := fmt.Fprintf(stdout, "Base run: %s (%s)\nCandidate run: %s (%s)\nCommon faces: %d\nOnly in base: %d\nOnly in candidate: %d\nBase clusters: %d\nCandidate clusters: %d\nUnchanged faces: %d\nMoved faces: %d\nNewly clustered: %d\nNo longer clustered: %d\nSplits: %d\nMerges: %d\n", comparison.BaseRun.ID, comparison.BaseRun.Status, comparison.CandidateRun.ID, comparison.CandidateRun.Status, comparison.CommonFaces, comparison.FacesOnlyInBase, comparison.FacesOnlyInCandidate, comparison.BaseClusters, comparison.CandidateClusters, comparison.UnchangedFaces, comparison.MovedFaces, comparison.NewlyClusteredFaces, comparison.NoLongerClusteredFaces, comparison.Splits, comparison.Merges)
+		return err
+	default:
+		return fmt.Errorf("unsupported comparison format %q", format)
+	}
 }
 
 func writeCommandResult(stdout io.Writer, jsonOutput bool, command string, result any) error {

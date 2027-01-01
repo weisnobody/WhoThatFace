@@ -26,6 +26,31 @@ type Config struct {
 	RecognitionThresholds recognition.Thresholds
 }
 
+// WithDefaults returns a complete clustering configuration. It is the single
+// place where zero-valued configuration fields acquire application defaults.
+func (c Config) WithDefaults() Config {
+	defaults := DefaultConfig()
+	if c.K == 0 {
+		c.K = defaults.K
+	}
+	if c.SimilarityThreshold == 0 {
+		c.SimilarityThreshold = defaults.SimilarityThreshold
+	}
+	if c.AlgorithmVersion == "" {
+		c.AlgorithmVersion = defaults.AlgorithmVersion
+	}
+	if c.NeighborSearchMethod == "" {
+		c.NeighborSearchMethod = defaults.NeighborSearchMethod
+	}
+	if c.CandidateScope == "" {
+		c.CandidateScope = defaults.CandidateScope
+	}
+	if c.RecognitionThresholds == (recognition.Thresholds{}) {
+		c.RecognitionThresholds = defaults.RecognitionThresholds
+	}
+	return c
+}
+
 const (
 	AlgorithmMutualKNNV1           = "mutual-knn-v1"
 	AlgorithmMutualKNNV2AnchorSafe = "mutual-knn-v2-anchor-safe"
@@ -37,6 +62,15 @@ func AlgorithmVersions() []string {
 
 func validAlgorithmVersion(value string) bool {
 	return value == AlgorithmMutualKNNV1 || value == AlgorithmMutualKNNV2AnchorSafe
+}
+
+type algorithmDefinition struct {
+	RejectConflictingAnchors bool
+}
+
+var algorithmRegistry = map[string]algorithmDefinition{
+	AlgorithmMutualKNNV1:           {},
+	AlgorithmMutualKNNV2AnchorSafe: {RejectConflictingAnchors: true},
 }
 
 func DefaultConfig() Config {
@@ -120,19 +154,15 @@ func Group(faces []Face, config Config) (Result, error) {
 }
 
 func GroupContext(ctx context.Context, faces []Face, config Config) (Result, error) {
+	config = config.WithDefaults()
 	if config.K <= 0 {
 		return Result{}, fmt.Errorf("k must be positive")
 	}
 	if config.SimilarityThreshold < 0 || config.SimilarityThreshold > 1 {
 		return Result{}, fmt.Errorf("similarity threshold must be between 0 and 1")
 	}
-	if config.AlgorithmVersion == "" {
-		// Preserve the package-level historical behavior for callers that
-		// construct Config literals; resolved application configuration always
-		// supplies the explicit v1 default.
-		config.AlgorithmVersion = AlgorithmMutualKNNV2AnchorSafe
-	}
-	if !validAlgorithmVersion(config.AlgorithmVersion) {
+	algorithm, ok := algorithmRegistry[config.AlgorithmVersion]
+	if !ok || !validAlgorithmVersion(config.AlgorithmVersion) {
 		return Result{}, fmt.Errorf("unsupported clustering algorithm version %q", config.AlgorithmVersion)
 	}
 	if config.NeighborSearchMethod == "" {
@@ -200,7 +230,7 @@ func GroupContext(ctx context.Context, faces []Face, config Config) (Result, err
 			otherIndex := indices[neighbor.FaceID]
 			// v2 treats known assignments as fixed identity anchors. v1 retains
 			// the historical mutual-kNN behavior, including mixed clusters.
-			if config.AlgorithmVersion == AlgorithmMutualKNNV2AnchorSafe && faces[index].PersonID != "" && faces[otherIndex].PersonID != "" && faces[index].PersonID != faces[otherIndex].PersonID {
+			if algorithm.RejectConflictingAnchors && faces[index].PersonID != "" && faces[otherIndex].PersonID != "" && faces[index].PersonID != faces[otherIndex].PersonID {
 				continue
 			}
 			if !containsNeighbor(neighbors[otherIndex], faces[index].ID) || faces[index].ID >= neighbor.FaceID {

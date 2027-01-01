@@ -26,6 +26,14 @@ type FaceMovement struct {
 	Classification        string `json:"classification"`
 }
 
+type ProposedPersonChange struct {
+	BaseClusterKey      string `json:"base_cluster_key"`
+	CandidateClusterKey string `json:"candidate_cluster_key"`
+	BasePersonID        string `json:"base_person_id,omitempty"`
+	CandidatePersonID   string `json:"candidate_person_id,omitempty"`
+	Intersection        int    `json:"intersection"`
+}
+
 type Comparison struct {
 	BaseRun                          clusteringComparisonRun `json:"base_run"`
 	CandidateRun                     clusteringComparisonRun `json:"candidate_run"`
@@ -50,7 +58,12 @@ type Comparison struct {
 	CandidateAverageConsistency      float64                 `json:"candidate_average_consistency"`
 	BaseAverageConnectivity          float64                 `json:"base_average_connectivity"`
 	CandidateAverageConnectivity     float64                 `json:"candidate_average_connectivity"`
+	BaseProposedPersonClusters       int                     `json:"base_proposed_person_clusters"`
+	CandidateProposedPersonClusters  int                     `json:"candidate_proposed_person_clusters"`
+	BaseAssignmentEvents             int                     `json:"base_assignment_events"`
+	CandidateAssignmentEvents        int                     `json:"candidate_assignment_events"`
 	ClusterOverlaps                  []ClusterOverlap        `json:"cluster_overlaps"`
+	ProposedPersonChanges            []ProposedPersonChange  `json:"proposed_person_changes"`
 	Splits                           int                     `json:"splits"`
 	Merges                           int                     `json:"merges"`
 	UnchangedFaces                   int                     `json:"unchanged_faces"`
@@ -75,10 +88,14 @@ type comparisonCluster struct {
 	faces                             map[string]struct{}
 	size                              int
 	mixed                             bool
+	proposedPerson                    string
 	purity, consistency, connectivity float64
 }
 
 func CompareRuns(ctx context.Context, database *sql.DB, baseID, candidateID string) (Comparison, error) {
+	// Historical metrics intentionally read only clustering_runs, clusters,
+	// memberships, and run-linked assignment events. Current assignment and
+	// disposition projections are not used to retroactively rewrite a run.
 	base, baseClusters, baseInput, err := readComparisonRun(ctx, database, baseID)
 	if err != nil {
 		return Comparison{}, err
@@ -88,6 +105,14 @@ func CompareRuns(ctx context.Context, database *sql.DB, baseID, candidateID stri
 		return Comparison{}, err
 	}
 	result := Comparison{BaseRun: base, CandidateRun: candidate, InputFaceCounts: map[string]int{"base": len(baseInput), "candidate": len(candidateInput)}, BaseClusters: len(baseClusters), CandidateClusters: len(candidateClusters), BaseClusterSizeDistribution: map[int]int{}, CandidateClusterSizeDistribution: map[int]int{}}
+	result.BaseProposedPersonClusters, result.BaseAssignmentEvents, err = runPersistedCounts(ctx, database, baseID)
+	if err != nil {
+		return Comparison{}, err
+	}
+	result.CandidateProposedPersonClusters, result.CandidateAssignmentEvents, err = runPersistedCounts(ctx, database, candidateID)
+	if err != nil {
+		return Comparison{}, err
+	}
 	baseSet, candidateSet := setOf(baseInput), setOf(candidateInput)
 	for face := range baseSet {
 		if _, ok := candidateSet[face]; ok {
@@ -102,10 +127,19 @@ func CompareRuns(ctx context.Context, database *sql.DB, baseID, candidateID stri
 		}
 	}
 	if base.AlgorithmVersion != candidate.AlgorithmVersion || base.K != candidate.K || base.SimilarityThreshold != candidate.SimilarityThreshold || base.NeighborSearchMethod != candidate.NeighborSearchMethod {
-		result.Warnings = append(result.Warnings, "run configuration differs")
+		result.Warnings = append(result.Warnings, "run configuration differs: algorithm, k, threshold, or search method")
 	}
-	if base.Status == "failed" || candidate.Status == "failed" {
-		result.Warnings = append(result.Warnings, "one or both runs failed")
+	if base.CandidateScope != candidate.CandidateScope {
+		result.Warnings = append(result.Warnings, "candidate scope differs")
+	}
+	if len(baseInput) != result.CommonFaces || len(candidateInput) != result.CommonFaces {
+		result.Warnings = append(result.Warnings, "input face sets differ; comparison uses common faces for overlap metrics")
+	}
+	if base.Status != "completed" && base.Status != "active" && base.Status != "superseded" {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("base run status is %s", base.Status))
+	}
+	if candidate.Status != "completed" && candidate.Status != "active" && candidate.Status != "superseded" {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("candidate run status is %s", candidate.Status))
 	}
 	for _, cluster := range baseClusters {
 		result.BaseClusterSizeDistribution[cluster.size]++
@@ -165,16 +199,28 @@ func CompareRuns(ctx context.Context, database *sql.DB, baseID, candidateID stri
 			}
 			union := left.size + right.size - intersection
 			result.ClusterOverlaps = append(result.ClusterOverlaps, ClusterOverlap{left.key, right.key, intersection, float64(intersection) / float64(union), left.size, right.size})
+			if left.proposedPerson != right.proposedPerson {
+				result.ProposedPersonChanges = append(result.ProposedPersonChanges, ProposedPersonChange{left.key, right.key, left.proposedPerson, right.proposedPerson, intersection})
+			}
 		}
 	}
 	for face := range baseSet {
 		if _, ok := candidateSet[face]; !ok {
 			result.NoLongerClusteredFaces++
+			if cluster, exists := baseByFace[face]; exists {
+				result.Movements = append(result.Movements, FaceMovement{face, cluster.key, "", cluster.size, 0, "no-longer-clustered"})
+			}
 			continue
 		}
 		left, lok := baseByFace[face]
 		right, rok := candidateByFace[face]
 		if !lok || !rok {
+			if lok {
+				result.Movements = append(result.Movements, FaceMovement{face, left.key, "", left.size, 0, "no-longer-clustered"})
+			}
+			if rok {
+				result.Movements = append(result.Movements, FaceMovement{face, "", right.key, 0, right.size, "newly-clustered"})
+			}
 			continue
 		}
 		class := "unchanged"
@@ -189,6 +235,9 @@ func CompareRuns(ctx context.Context, database *sql.DB, baseID, candidateID stri
 	for face := range candidateSet {
 		if _, ok := baseSet[face]; !ok {
 			result.NewlyClusteredFaces++
+			if cluster, exists := candidateByFace[face]; exists {
+				result.Movements = append(result.Movements, FaceMovement{face, "", cluster.key, 0, cluster.size, "newly-clustered"})
+			}
 		}
 	}
 	for _, left := range baseClusters {
@@ -228,21 +277,21 @@ func readComparisonRun(ctx context.Context, db *sql.DB, id string) (clusteringCo
 	if err := json.Unmarshal([]byte(input), &inputs); err != nil {
 		return run, nil, nil, fmt.Errorf("decode input faces for run %q: %w", id, err)
 	}
-	rows, err := db.QueryContext(ctx, `SELECT c.cluster_key,c.is_mixed,COALESCE(c.purity,0),COALESCE(c.consistency,0),COALESCE(c.connectivity,0),COALESCE(cm.face_id,'') FROM clusters c LEFT JOIN cluster_memberships cm ON cm.cluster_id=c.id WHERE c.clustering_run_id=? ORDER BY c.cluster_key,cm.face_id`, id)
+	rows, err := db.QueryContext(ctx, `SELECT c.cluster_key,COALESCE(c.proposed_person_id,''),c.is_mixed,COALESCE(c.purity,0),COALESCE(c.consistency,0),COALESCE(c.connectivity,0),COALESCE(cm.face_id,'') FROM clusters c LEFT JOIN cluster_memberships cm ON cm.cluster_id=c.id WHERE c.clustering_run_id=? ORDER BY c.cluster_key,cm.face_id`, id)
 	if err != nil {
 		return run, nil, nil, err
 	}
 	defer rows.Close()
 	var clusters []comparisonCluster
 	for rows.Next() {
-		var key, face string
+		var key, proposedPerson, face string
 		var mixed int
 		var purity, consistency, connectivity float64
-		if err := rows.Scan(&key, &mixed, &purity, &consistency, &connectivity, &face); err != nil {
+		if err := rows.Scan(&key, &proposedPerson, &mixed, &purity, &consistency, &connectivity, &face); err != nil {
 			return run, nil, nil, err
 		}
 		if len(clusters) == 0 || clusters[len(clusters)-1].key != key {
-			clusters = append(clusters, comparisonCluster{key: key, faces: map[string]struct{}{}, mixed: mixed != 0, purity: purity, consistency: consistency, connectivity: connectivity})
+			clusters = append(clusters, comparisonCluster{key: key, faces: map[string]struct{}{}, mixed: mixed != 0, proposedPerson: proposedPerson, purity: purity, consistency: consistency, connectivity: connectivity})
 		}
 		if face != "" {
 			clusters[len(clusters)-1].faces[face] = struct{}{}
@@ -250,6 +299,16 @@ func readComparisonRun(ctx context.Context, db *sql.DB, id string) (clusteringCo
 		}
 	}
 	return run, clusters, inputs, rows.Err()
+}
+
+func runPersistedCounts(ctx context.Context, db *sql.DB, runID string) (int, int, error) {
+	var proposed, assignments int
+	err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM clusters WHERE clustering_run_id = ? AND proposed_person_id IS NOT NULL`, runID).Scan(&proposed)
+	if err != nil {
+		return 0, 0, err
+	}
+	err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM assignment_events WHERE clustering_run_id = ?`, runID).Scan(&assignments)
+	return proposed, assignments, err
 }
 func setOf(values []string) map[string]bool {
 	result := map[string]bool{}

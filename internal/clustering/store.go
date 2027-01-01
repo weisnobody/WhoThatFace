@@ -15,6 +15,10 @@ type RunStore struct{ db *sql.DB }
 func NewRunStore(database *sql.DB) RunStore { return RunStore{db: database} }
 
 func (s RunStore) CreateRun(ctx context.Context, config Config, scope string, faceIDs []string) (string, error) {
+	config = config.WithDefaults()
+	if scope == "" {
+		scope = config.CandidateScope
+	}
 	runID, err := id.NewUUIDv7()
 	if err != nil {
 		return "", err
@@ -23,21 +27,13 @@ func (s RunStore) CreateRun(ctx context.Context, config Config, scope string, fa
 	if err != nil {
 		return "", err
 	}
-	algorithmVersion := config.AlgorithmVersion
-	if algorithmVersion == "" {
-		algorithmVersion = "mutual-knn-v1"
-	}
-	method := config.NeighborSearchMethod
-	if method == "" {
-		method = "exact"
-	}
 	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO clustering_runs (
 			id, algorithm, algorithm_version, k, similarity_threshold,
 			neighbor_search_method, mutual_edge_policy, candidate_scope,
 			input_face_set_json, status, created_at
 		) VALUES (?, 'mutual-knn', ?, ?, ?, ?, 'mutual-top-k', ?, ?, 'queued', ?)`,
-		runID, algorithmVersion, config.K, config.SimilarityThreshold, method, scope, input, time.Now().UTC().Format(time.RFC3339Nano))
+		runID, config.AlgorithmVersion, config.K, config.SimilarityThreshold, config.NeighborSearchMethod, scope, input, time.Now().UTC().Format(time.RFC3339Nano))
 	return runID, err
 }
 
