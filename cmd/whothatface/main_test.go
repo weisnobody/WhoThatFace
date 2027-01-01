@@ -119,6 +119,28 @@ func TestClusterRunCLIValidatesOverridesAndDefaultsToDryRun(t *testing.T) {
 	}
 }
 
+func TestWorkerClusteringUsesGlobalConfiguration(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.Open(ctx, filepath.Join(t.TempDir(), "worker.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	runID, err := runWorkerClustering(ctx, database, clustering.Config{AlgorithmVersion: clustering.AlgorithmMutualKNNV2AnchorSafe, K: 7, SimilarityThreshold: .45})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var algorithm string
+	var k int
+	var status string
+	if err := database.QueryRow(`SELECT algorithm_version, k, status FROM clustering_runs WHERE id = ?`, runID).Scan(&algorithm, &k, &status); err != nil {
+		t.Fatal(err)
+	}
+	if algorithm != clustering.AlgorithmMutualKNNV2AnchorSafe || k != 7 || status != "active" {
+		t.Fatalf("worker run metadata = %s/%d/%s", algorithm, k, status)
+	}
+}
+
 func TestHelpFlagWithoutCommandListsCommands(t *testing.T) {
 	var output bytes.Buffer
 	if err := run(context.Background(), []string{"--help"}, &output, &output); err != nil {

@@ -294,6 +294,16 @@ the canonical comparison format. CSV uses a stable `record_type` column with
 `summary`, `warning`, `cluster_overlap`, `proposed_person_change`, and
 `face_movement` rows.
 
+CSV columns are, in order: `record_type`, `run_role`, `metric`, `value`,
+`warning`, `base_cluster_key`, `candidate_cluster_key`, `intersection`,
+`jaccard`, `base_size`, `candidate_size`, `base_person_id`,
+`candidate_person_id`, `face_id`, `source_cluster_key`,
+`destination_cluster_key`, `source_size`, `destination_size`, and
+`classification`. Summary rows populate `run_role`, `metric`, and `value`;
+warning rows populate `warning`; overlap and proposed-person rows populate
+their cluster/person fields; movement rows populate the face and movement
+fields.
+
 ## 7. Administration dashboard
 
 System administrators can open the web dashboard at `/admin`. It provides

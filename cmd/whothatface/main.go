@@ -2663,22 +2663,32 @@ func renderComparison(stdout io.Writer, format string, comparison clustering.Com
 		writeSummary := func(role, metric string, value any) error {
 			return writer.Write([]string{"summary", role, metric, fmt.Sprint(value), "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""})
 		}
-		if err := writeSummary("base", "run_id", comparison.BaseRun.ID); err != nil {
-			return err
-		}
-		if err := writeSummary("candidate", "run_id", comparison.CandidateRun.ID); err != nil {
-			return err
-		}
 		for _, item := range []struct {
+			role   string
 			metric string
 			value  any
 		}{
-			{"common_faces", comparison.CommonFaces}, {"faces_only_in_base", comparison.FacesOnlyInBase}, {"faces_only_in_candidate", comparison.FacesOnlyInCandidate},
-			{"clusters", comparison.BaseClusters}, {"clusters", comparison.CandidateClusters}, {"unchanged_faces", comparison.UnchangedFaces}, {"moved_faces", comparison.MovedFaces},
-			{"newly_clustered_faces", comparison.NewlyClusteredFaces}, {"no_longer_clustered_faces", comparison.NoLongerClusteredFaces}, {"splits", comparison.Splits}, {"merges", comparison.Merges},
+			{"base", "run_id", comparison.BaseRun.ID}, {"base", "status", comparison.BaseRun.Status}, {"base", "algorithm", comparison.BaseRun.Algorithm}, {"base", "algorithm_version", comparison.BaseRun.AlgorithmVersion}, {"base", "k", comparison.BaseRun.K}, {"base", "similarity_threshold", comparison.BaseRun.SimilarityThreshold}, {"base", "neighbor_search_method", comparison.BaseRun.NeighborSearchMethod}, {"base", "candidate_scope", comparison.BaseRun.CandidateScope},
+			{"candidate", "run_id", comparison.CandidateRun.ID}, {"candidate", "status", comparison.CandidateRun.Status}, {"candidate", "algorithm", comparison.CandidateRun.Algorithm}, {"candidate", "algorithm_version", comparison.CandidateRun.AlgorithmVersion}, {"candidate", "k", comparison.CandidateRun.K}, {"candidate", "similarity_threshold", comparison.CandidateRun.SimilarityThreshold}, {"candidate", "neighbor_search_method", comparison.CandidateRun.NeighborSearchMethod}, {"candidate", "candidate_scope", comparison.CandidateRun.CandidateScope},
+			{"comparison", "common_faces", comparison.CommonFaces}, {"comparison", "faces_only_in_base", comparison.FacesOnlyInBase}, {"comparison", "faces_only_in_candidate", comparison.FacesOnlyInCandidate}, {"comparison", "base_clusters", comparison.BaseClusters}, {"comparison", "candidate_clusters", comparison.CandidateClusters}, {"comparison", "base_singletons", comparison.BaseSingletons}, {"comparison", "candidate_singletons", comparison.CandidateSingletons}, {"comparison", "base_multi_face_clusters", comparison.BaseMultiFaceClusters}, {"comparison", "candidate_multi_face_clusters", comparison.CandidateMultiFaceClusters}, {"comparison", "base_mixed_clusters", comparison.BaseMixedClusters}, {"comparison", "candidate_mixed_clusters", comparison.CandidateMixedClusters}, {"comparison", "base_average_purity", comparison.BaseAveragePurity}, {"comparison", "candidate_average_purity", comparison.CandidateAveragePurity}, {"comparison", "base_average_consistency", comparison.BaseAverageConsistency}, {"comparison", "candidate_average_consistency", comparison.CandidateAverageConsistency}, {"comparison", "base_average_connectivity", comparison.BaseAverageConnectivity}, {"comparison", "candidate_average_connectivity", comparison.CandidateAverageConnectivity}, {"comparison", "base_proposed_person_clusters", comparison.BaseProposedPersonClusters}, {"comparison", "candidate_proposed_person_clusters", comparison.CandidateProposedPersonClusters}, {"comparison", "base_assignment_events", comparison.BaseAssignmentEvents}, {"comparison", "candidate_assignment_events", comparison.CandidateAssignmentEvents}, {"comparison", "unchanged_faces", comparison.UnchangedFaces}, {"comparison", "moved_faces", comparison.MovedFaces}, {"comparison", "newly_clustered_faces", comparison.NewlyClusteredFaces}, {"comparison", "no_longer_clustered_faces", comparison.NoLongerClusteredFaces}, {"comparison", "splits", comparison.Splits}, {"comparison", "merges", comparison.Merges},
 		} {
-			if err := writeSummary("comparison", item.metric, item.value); err != nil {
+			if err := writeSummary(item.role, item.metric, item.value); err != nil {
 				return err
+			}
+		}
+		for _, distribution := range []struct {
+			role   string
+			values map[int]int
+		}{{"base", comparison.BaseClusterSizeDistribution}, {"candidate", comparison.CandidateClusterSizeDistribution}} {
+			keys := make([]int, 0, len(distribution.values))
+			for key := range distribution.values {
+				keys = append(keys, key)
+			}
+			sort.Ints(keys)
+			for _, key := range keys {
+				if err := writeSummary(distribution.role, fmt.Sprintf("cluster_size_%d", key), distribution.values[key]); err != nil {
+					return err
+				}
 			}
 		}
 		for _, warning := range comparison.Warnings {
@@ -2704,7 +2714,8 @@ func renderComparison(stdout io.Writer, format string, comparison clustering.Com
 		writer.Flush()
 		return writer.Error()
 	case "text":
-		fmt.Fprintf(stdout, "Base run: %s (%s)\nCandidate run: %s (%s)\nAlgorithm: %s / %s\nParameters: k=%d threshold=%.3f search=%s\n\n", comparison.BaseRun.ID, comparison.BaseRun.Status, comparison.CandidateRun.ID, comparison.CandidateRun.Status, comparison.BaseRun.AlgorithmVersion, comparison.CandidateRun.AlgorithmVersion, comparison.BaseRun.K, comparison.BaseRun.SimilarityThreshold, comparison.BaseRun.NeighborSearchMethod)
+		fmt.Fprintf(stdout, "Base run: %s (%s)\nCandidate run: %s (%s)\n", comparison.BaseRun.ID, comparison.BaseRun.Status, comparison.CandidateRun.ID, comparison.CandidateRun.Status)
+		fmt.Fprintf(stdout, "Base metadata: algorithm=%s version=%s k=%d threshold=%.3f search=%s scope=%s\nCandidate metadata: algorithm=%s version=%s k=%d threshold=%.3f search=%s scope=%s\n\n", comparison.BaseRun.Algorithm, comparison.BaseRun.AlgorithmVersion, comparison.BaseRun.K, comparison.BaseRun.SimilarityThreshold, comparison.BaseRun.NeighborSearchMethod, comparison.BaseRun.CandidateScope, comparison.CandidateRun.Algorithm, comparison.CandidateRun.AlgorithmVersion, comparison.CandidateRun.K, comparison.CandidateRun.SimilarityThreshold, comparison.CandidateRun.NeighborSearchMethod, comparison.CandidateRun.CandidateScope)
 		fmt.Fprintln(stdout, "Compatibility warnings:")
 		if len(comparison.Warnings) == 0 {
 			fmt.Fprintln(stdout, "  none")
@@ -2714,6 +2725,7 @@ func renderComparison(stdout io.Writer, format string, comparison clustering.Com
 			}
 		}
 		fmt.Fprintf(stdout, "\nOverview:\n  Common faces: %d\n  Only in base: %d\n  Only in candidate: %d\n  Base clusters: %d\n  Candidate clusters: %d\n  Base singletons/multi-face: %d/%d\n  Candidate singletons/multi-face: %d/%d\n  Base average purity/consistency/connectivity: %.3f/%.3f/%.3f\n  Candidate average purity/consistency/connectivity: %.3f/%.3f/%.3f\n  Base proposed clusters/assignment events: %d/%d\n  Candidate proposed clusters/assignment events: %d/%d\n  Unchanged faces: %d\n  Moved faces: %d\n  Newly clustered: %d\n  No longer clustered: %d\n  Splits: %d\n  Merges: %d\n", comparison.CommonFaces, comparison.FacesOnlyInBase, comparison.FacesOnlyInCandidate, comparison.BaseClusters, comparison.CandidateClusters, comparison.BaseSingletons, comparison.BaseMultiFaceClusters, comparison.CandidateSingletons, comparison.CandidateMultiFaceClusters, comparison.BaseAveragePurity, comparison.BaseAverageConsistency, comparison.BaseAverageConnectivity, comparison.CandidateAveragePurity, comparison.CandidateAverageConsistency, comparison.CandidateAverageConnectivity, comparison.BaseProposedPersonClusters, comparison.BaseAssignmentEvents, comparison.CandidateProposedPersonClusters, comparison.CandidateAssignmentEvents, comparison.UnchangedFaces, comparison.MovedFaces, comparison.NewlyClusteredFaces, comparison.NoLongerClusteredFaces, comparison.Splits, comparison.Merges)
+		fmt.Fprintf(stdout, "  Base mixed clusters: %d\n  Candidate mixed clusters: %d\n  Base size distribution: %v\n  Candidate size distribution: %v\n", comparison.BaseMixedClusters, comparison.CandidateMixedClusters, comparison.BaseClusterSizeDistribution, comparison.CandidateClusterSizeDistribution)
 		fmt.Fprintln(stdout, "\nCluster overlaps:")
 		for _, overlap := range comparison.ClusterOverlaps {
 			fmt.Fprintf(stdout, "  %s -> %s: intersection=%d jaccard=%.3f sizes=%d/%d\n", overlap.BaseClusterKey, overlap.CandidateClusterKey, overlap.Intersection, overlap.Jaccard, overlap.BaseSize, overlap.CandidateSize)
@@ -3376,7 +3388,7 @@ func workerCommand(ctx context.Context, application *app.App, args []string, std
 				return err
 			}
 			_ = jobStore.UpdateProgress(jobContext, job.ID, map[string]any{"phase": "clustering", "items": len(faceIDs), "completed": 0})
-			_, err = clustering.NewProcessor(application.DB, clusteringConfig).Run(jobContext, "all")
+			_, err = runWorkerClustering(jobContext, application.DB, clusteringConfig)
 			if err != nil {
 				return err
 			}
@@ -3389,6 +3401,10 @@ func workerCommand(ctx context.Context, application *app.App, args []string, std
 	}, IdleWait: time.Second}
 	fmt.Fprintln(stdout, "Worker running")
 	return runner.Run(ctx)
+}
+
+func runWorkerClustering(ctx context.Context, database *sql.DB, config clustering.Config) (string, error) {
+	return clustering.NewProcessor(database, config).Run(ctx, "all")
 }
 
 func countSupported(records []media.FileRecord) int {

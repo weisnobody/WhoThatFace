@@ -434,7 +434,8 @@ Use `cluster run accept --run-id ID` to promote one candidate exactly once.
 and immutable metadata; input-set differences are reported as warnings rather
 than silently treated as equivalent. JSON is canonical; CSV uses a stable
 `record_type` discriminator for summary, warning, overlap, proposed-person,
-and movement rows. Missing run IDs are errors, while failed, queued, running,
+and movement rows. Summary rows use `run_role` values `base`, `candidate`, or
+`comparison`; detailed rows use blank `run_role`. Missing run IDs are errors, while failed, queued, running,
 or cancelled runs compare with explicit status warnings.
 
 ### Subset clustering and active-run invalidation
