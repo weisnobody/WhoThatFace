@@ -2656,19 +2656,77 @@ func renderComparison(stdout io.Writer, format string, comparison clustering.Com
 		return writeJSON(stdout, envelope("cluster compare", comparison))
 	case "csv":
 		writer := csv.NewWriter(stdout)
-		if err := writer.Write([]string{"face_id", "source_cluster_key", "destination_cluster_key", "source_size", "destination_size", "classification"}); err != nil {
+		header := []string{"record_type", "run_role", "metric", "value", "warning", "base_cluster_key", "candidate_cluster_key", "intersection", "jaccard", "base_size", "candidate_size", "base_person_id", "candidate_person_id", "face_id", "source_cluster_key", "destination_cluster_key", "source_size", "destination_size", "classification"}
+		if err := writer.Write(header); err != nil {
 			return err
 		}
+		writeSummary := func(role, metric string, value any) error {
+			return writer.Write([]string{"summary", role, metric, fmt.Sprint(value), "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""})
+		}
+		if err := writeSummary("base", "run_id", comparison.BaseRun.ID); err != nil {
+			return err
+		}
+		if err := writeSummary("candidate", "run_id", comparison.CandidateRun.ID); err != nil {
+			return err
+		}
+		for _, item := range []struct {
+			metric string
+			value  any
+		}{
+			{"common_faces", comparison.CommonFaces}, {"faces_only_in_base", comparison.FacesOnlyInBase}, {"faces_only_in_candidate", comparison.FacesOnlyInCandidate},
+			{"clusters", comparison.BaseClusters}, {"clusters", comparison.CandidateClusters}, {"unchanged_faces", comparison.UnchangedFaces}, {"moved_faces", comparison.MovedFaces},
+			{"newly_clustered_faces", comparison.NewlyClusteredFaces}, {"no_longer_clustered_faces", comparison.NoLongerClusteredFaces}, {"splits", comparison.Splits}, {"merges", comparison.Merges},
+		} {
+			if err := writeSummary("comparison", item.metric, item.value); err != nil {
+				return err
+			}
+		}
+		for _, warning := range comparison.Warnings {
+			if err := writer.Write([]string{"warning", "", "", "", warning, "", "", "", "", "", "", "", "", "", "", "", "", "", ""}); err != nil {
+				return err
+			}
+		}
+		for _, overlap := range comparison.ClusterOverlaps {
+			if err := writer.Write([]string{"cluster_overlap", "", "", "", "", overlap.BaseClusterKey, overlap.CandidateClusterKey, strconv.Itoa(overlap.Intersection), fmt.Sprintf("%.6f", overlap.Jaccard), strconv.Itoa(overlap.BaseSize), strconv.Itoa(overlap.CandidateSize), "", "", "", "", "", "", "", ""}); err != nil {
+				return err
+			}
+		}
+		for _, change := range comparison.ProposedPersonChanges {
+			if err := writer.Write([]string{"proposed_person_change", "", "", "", "", change.BaseClusterKey, change.CandidateClusterKey, strconv.Itoa(change.Intersection), "", "", "", change.BasePersonID, change.CandidatePersonID, "", "", "", "", "", ""}); err != nil {
+				return err
+			}
+		}
 		for _, movement := range comparison.Movements {
-			if err := writer.Write([]string{movement.FaceID, movement.SourceClusterKey, movement.DestinationClusterKey, strconv.Itoa(movement.SourceSize), strconv.Itoa(movement.DestinationSize), movement.Classification}); err != nil {
+			if err := writer.Write([]string{"face_movement", "", "", "", "", "", "", "", "", "", "", "", "", movement.FaceID, movement.SourceClusterKey, movement.DestinationClusterKey, strconv.Itoa(movement.SourceSize), strconv.Itoa(movement.DestinationSize), movement.Classification}); err != nil {
 				return err
 			}
 		}
 		writer.Flush()
 		return writer.Error()
 	case "text":
-		_, err := fmt.Fprintf(stdout, "Base run: %s (%s)\nCandidate run: %s (%s)\nCommon faces: %d\nOnly in base: %d\nOnly in candidate: %d\nBase clusters: %d\nCandidate clusters: %d\nUnchanged faces: %d\nMoved faces: %d\nNewly clustered: %d\nNo longer clustered: %d\nSplits: %d\nMerges: %d\n", comparison.BaseRun.ID, comparison.BaseRun.Status, comparison.CandidateRun.ID, comparison.CandidateRun.Status, comparison.CommonFaces, comparison.FacesOnlyInBase, comparison.FacesOnlyInCandidate, comparison.BaseClusters, comparison.CandidateClusters, comparison.UnchangedFaces, comparison.MovedFaces, comparison.NewlyClusteredFaces, comparison.NoLongerClusteredFaces, comparison.Splits, comparison.Merges)
-		return err
+		fmt.Fprintf(stdout, "Base run: %s (%s)\nCandidate run: %s (%s)\nAlgorithm: %s / %s\nParameters: k=%d threshold=%.3f search=%s\n\n", comparison.BaseRun.ID, comparison.BaseRun.Status, comparison.CandidateRun.ID, comparison.CandidateRun.Status, comparison.BaseRun.AlgorithmVersion, comparison.CandidateRun.AlgorithmVersion, comparison.BaseRun.K, comparison.BaseRun.SimilarityThreshold, comparison.BaseRun.NeighborSearchMethod)
+		fmt.Fprintln(stdout, "Compatibility warnings:")
+		if len(comparison.Warnings) == 0 {
+			fmt.Fprintln(stdout, "  none")
+		} else {
+			for _, warning := range comparison.Warnings {
+				fmt.Fprintf(stdout, "  - %s\n", warning)
+			}
+		}
+		fmt.Fprintf(stdout, "\nOverview:\n  Common faces: %d\n  Only in base: %d\n  Only in candidate: %d\n  Base clusters: %d\n  Candidate clusters: %d\n  Base singletons/multi-face: %d/%d\n  Candidate singletons/multi-face: %d/%d\n  Base average purity/consistency/connectivity: %.3f/%.3f/%.3f\n  Candidate average purity/consistency/connectivity: %.3f/%.3f/%.3f\n  Base proposed clusters/assignment events: %d/%d\n  Candidate proposed clusters/assignment events: %d/%d\n  Unchanged faces: %d\n  Moved faces: %d\n  Newly clustered: %d\n  No longer clustered: %d\n  Splits: %d\n  Merges: %d\n", comparison.CommonFaces, comparison.FacesOnlyInBase, comparison.FacesOnlyInCandidate, comparison.BaseClusters, comparison.CandidateClusters, comparison.BaseSingletons, comparison.BaseMultiFaceClusters, comparison.CandidateSingletons, comparison.CandidateMultiFaceClusters, comparison.BaseAveragePurity, comparison.BaseAverageConsistency, comparison.BaseAverageConnectivity, comparison.CandidateAveragePurity, comparison.CandidateAverageConsistency, comparison.CandidateAverageConnectivity, comparison.BaseProposedPersonClusters, comparison.BaseAssignmentEvents, comparison.CandidateProposedPersonClusters, comparison.CandidateAssignmentEvents, comparison.UnchangedFaces, comparison.MovedFaces, comparison.NewlyClusteredFaces, comparison.NoLongerClusteredFaces, comparison.Splits, comparison.Merges)
+		fmt.Fprintln(stdout, "\nCluster overlaps:")
+		for _, overlap := range comparison.ClusterOverlaps {
+			fmt.Fprintf(stdout, "  %s -> %s: intersection=%d jaccard=%.3f sizes=%d/%d\n", overlap.BaseClusterKey, overlap.CandidateClusterKey, overlap.Intersection, overlap.Jaccard, overlap.BaseSize, overlap.CandidateSize)
+		}
+		fmt.Fprintln(stdout, "\nProposed-person changes:")
+		for _, change := range comparison.ProposedPersonChanges {
+			fmt.Fprintf(stdout, "  %s -> %s: %s -> %s (intersection=%d)\n", change.BaseClusterKey, change.CandidateClusterKey, change.BasePersonID, change.CandidatePersonID, change.Intersection)
+		}
+		fmt.Fprintln(stdout, "\nFace movement:")
+		for _, movement := range comparison.Movements {
+			fmt.Fprintf(stdout, "  %s: %s -> %s (%s; sizes=%d/%d)\n", movement.FaceID, movement.SourceClusterKey, movement.DestinationClusterKey, movement.Classification, movement.SourceSize, movement.DestinationSize)
+		}
+		return nil
 	default:
 		return fmt.Errorf("unsupported comparison format %q", format)
 	}

@@ -289,7 +289,10 @@ inspect that run; it is different from the cluster IDs returned by
 `cluster list --run-id RUN_ID`.
 
 CLI clustering runs are dry-run candidates by default. Use the acceptance
-command to promote a candidate after comparing it with another run.
+command to promote a candidate after comparing it with another run. JSON is
+the canonical comparison format. CSV uses a stable `record_type` column with
+`summary`, `warning`, `cluster_overlap`, `proposed_person_change`, and
+`face_movement` rows.
 
 ## 7. Administration dashboard
 

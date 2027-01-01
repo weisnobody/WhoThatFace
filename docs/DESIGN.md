@@ -432,7 +432,10 @@ create people, assignments, recommendations, or an active run until accepted.
 Use `cluster run accept --run-id ID` to promote one candidate exactly once.
 `cluster compare` compares two completed runs using their stored memberships
 and immutable metadata; input-set differences are reported as warnings rather
-than silently treated as equivalent.
+than silently treated as equivalent. JSON is canonical; CSV uses a stable
+`record_type` discriminator for summary, warning, overlap, proposed-person,
+and movement rows. Missing run IDs are errors, while failed, queued, running,
+or cancelled runs compare with explicit status warnings.
 
 ### Subset clustering and active-run invalidation
 

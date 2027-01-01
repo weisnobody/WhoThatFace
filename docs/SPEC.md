@@ -908,7 +908,10 @@ must explicitly accept a completed candidate before it becomes active.
 Two completed runs can be compared by common face IDs. Comparison reports
 input differences, partition overlaps, splits, merges, and per-face movement;
 historical metrics are calculated from stored memberships rather than current
-assignment state.
+assignment state. JSON is the canonical comparison format; CSV uses typed
+`record_type` rows for summaries, warnings, overlaps, proposed-person changes,
+and face movements. Missing runs are errors, while incomplete or failed runs
+produce explicit compatibility warnings.
 
 User assignments, unknown/ambiguous decisions, don't-track decisions, and
 reference selections are independent of clustering runs and carry forward.

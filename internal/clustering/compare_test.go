@@ -116,3 +116,32 @@ func TestCompareRunsReportsIdenticalMergeSingletonAndFailedStatus(t *testing.T) 
 		t.Fatal("failed comparison has no warnings")
 	}
 }
+
+func TestCompareRunsWarnsForIncompleteStatuses(t *testing.T) {
+	database := newProcessorTestDatabase(t)
+	defer database.Close()
+	store := NewRunStore(database)
+	baseID, err := store.CreateRun(context.Background(), DefaultConfig(), "all", []string{"face-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PersistResult(context.Background(), baseID, Result{Clusters: []Cluster{{Key: "a", FaceIDs: []string{"face-a"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{"queued", "running", "cancelled"} {
+		candidateID, err := store.CreateRun(context.Background(), DefaultConfig(), "all", []string{"face-a"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Exec(`UPDATE clustering_runs SET status = ? WHERE id = ?`, status, candidateID); err != nil {
+			t.Fatal(err)
+		}
+		comparison, err := CompareRuns(context.Background(), database, baseID, candidateID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(comparison.Warnings) == 0 {
+			t.Fatalf("status %s produced no warnings", status)
+		}
+	}
+}

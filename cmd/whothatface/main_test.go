@@ -31,16 +31,36 @@ func TestHelpListsCommandsWithoutOpeningDatabase(t *testing.T) {
 
 func TestRenderComparisonFormats(t *testing.T) {
 	comparison := clustering.Comparison{
-		CommonFaces: 1,
-		Movements:   []clustering.FaceMovement{{FaceID: "face-1", SourceClusterKey: "a", DestinationClusterKey: "b", SourceSize: 1, DestinationSize: 1, Classification: "moved"}},
+		CommonFaces: 1, Warnings: []string{"input face sets differ"},
+		ClusterOverlaps:       []clustering.ClusterOverlap{{BaseClusterKey: "a", CandidateClusterKey: "b", Intersection: 1, Jaccard: 1, BaseSize: 1, CandidateSize: 1}},
+		ProposedPersonChanges: []clustering.ProposedPersonChange{{BaseClusterKey: "a", CandidateClusterKey: "b", BasePersonID: "p1", CandidatePersonID: "p2", Intersection: 1}},
+		Movements:             []clustering.FaceMovement{{FaceID: "face-1", SourceClusterKey: "a", DestinationClusterKey: "b", SourceSize: 1, DestinationSize: 1, Classification: "moved"}},
 	}
-	for _, format := range []string{"text", "json", "csv"} {
-		var output bytes.Buffer
-		if err := renderComparison(&output, format, comparison); err != nil {
-			t.Fatalf("%s: %v", format, err)
+	var textOutput bytes.Buffer
+	if err := renderComparison(&textOutput, "text", comparison); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"Compatibility warnings:", "Cluster overlaps:", "Proposed-person changes:", "Face movement:", "face-1", "input face sets differ"} {
+		if !strings.Contains(textOutput.String(), value) {
+			t.Fatalf("text output missing %q: %s", value, textOutput.String())
 		}
-		if output.Len() == 0 {
-			t.Fatalf("%s output is empty", format)
+	}
+	var jsonOutput bytes.Buffer
+	if err := renderComparison(&jsonOutput, "json", comparison); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"cluster_overlaps", "proposed_person_changes", "face_movements", "compatibility_warnings"} {
+		if !strings.Contains(jsonOutput.String(), `"`+value+`"`) {
+			t.Fatalf("JSON output missing %q: %s", value, jsonOutput.String())
+		}
+	}
+	var csvOutput bytes.Buffer
+	if err := renderComparison(&csvOutput, "csv", comparison); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"record_type", "summary", "warning", "cluster_overlap", "proposed_person_change", "face_movement"} {
+		if !strings.Contains(csvOutput.String(), value) {
+			t.Fatalf("CSV output missing %q: %s", value, csvOutput.String())
 		}
 	}
 	var output bytes.Buffer
@@ -80,6 +100,22 @@ func TestClusterRunCLIValidatesOverridesAndDefaultsToDryRun(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), `"dry_run": true`) {
 		t.Fatalf("default CLI output = %s", output.String())
+	}
+	if err := run(ctx, []string{"--config", configPath, "cluster", "run", "--algorithm-version", "mutual-knn-v2-anchor-safe", "--clustering-k", "10"}, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	database, err = db.Open(ctx, databasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	var algorithm string
+	var k int
+	if err := database.QueryRow(`SELECT algorithm_version, k FROM clustering_runs ORDER BY created_at DESC, id DESC LIMIT 1`).Scan(&algorithm, &k); err != nil {
+		t.Fatal(err)
+	}
+	if algorithm != "mutual-knn-v2-anchor-safe" || k != 10 {
+		t.Fatalf("override metadata = %s/%d", algorithm, k)
 	}
 }
 

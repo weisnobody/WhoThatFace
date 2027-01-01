@@ -1,6 +1,9 @@
 package clustering
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestGroupBuildsMutualKNNComponents(t *testing.T) {
 	faces := []Face{
@@ -66,6 +69,27 @@ func TestAlgorithmVersionsKeepLegacyAndAnchorSafeBehaviorDistinct(t *testing.T) 
 	}
 	if len(guarded.Clusters) != 2 {
 		t.Fatalf("v2 = %+v, want conflicting anchors separated", guarded.Clusters)
+	}
+}
+
+func TestAlgorithmVersionsAreDeterministic(t *testing.T) {
+	faces := []Face{
+		{ID: "a", Embedding: []float32{1, 0}, PersonID: "alice"},
+		{ID: "b", Embedding: []float32{.99, .1}, PersonID: "alice"},
+		{ID: "c", Embedding: []float32{0, 1}, PersonID: "bob"},
+	}
+	for _, version := range AlgorithmVersions() {
+		first, err := Group(faces, Config{K: 2, SimilarityThreshold: .1, AlgorithmVersion: version})
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := Group(faces, Config{K: 2, SimilarityThreshold: .1, AlgorithmVersion: version})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(first, second) {
+			t.Fatalf("%s output is not deterministic: %#v != %#v", version, first, second)
+		}
 	}
 }
 
