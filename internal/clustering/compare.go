@@ -8,30 +8,67 @@ import (
 	"sort"
 )
 
+type PersonRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type PersonPair struct {
+	Base *PersonRef `json:"base,omitempty"`
+	Comp *PersonRef `json:"comp,omitempty"`
+}
+
+type PeopleCategories struct {
+	Same    []string `json:"same,omitempty"`
+	Partial []string `json:"partial,omitempty"`
+	Extra   []string `json:"extra,omitempty"`
+	Changed []string `json:"changed,omitempty"`
+	Base    []string `json:"base,omitempty"`
+	Comp    []string `json:"comp,omitempty"`
+}
+
+type AssignmentStats struct {
+	AssignedFaces            int `json:"assigned_faces"`
+	ProvisionalFaces         int `json:"provisional_faces"`
+	SystemFaces              int `json:"system_faces"`
+	UserFaces                int `json:"user_faces"`
+	MultiPersonClusters      int `json:"multi_person_clusters"`
+	MultiProvisionalClusters int `json:"multi_provisional_clusters"`
+	MultiSystemClusters      int `json:"multi_system_clusters"`
+	MultiUserClusters        int `json:"multi_user_clusters"`
+}
+
 type ClusterOverlap struct {
-	BaseClusterKey      string  `json:"base_cluster_key"`
-	CandidateClusterKey string  `json:"candidate_cluster_key"`
-	Intersection        int     `json:"intersection"`
-	Jaccard             float64 `json:"jaccard"`
-	BaseSize            int     `json:"base_size"`
-	CandidateSize       int     `json:"candidate_size"`
+	BaseClusterKey string           `json:"base_cluster_key"`
+	CompClusterKey string           `json:"comp_cluster_key"`
+	Faces          int              `json:"faces"`
+	Jaccard        float64          `json:"jaccard"`
+	BaseFaces      int              `json:"base_faces"`
+	CompFaces      int              `json:"comp_faces"`
+	BasePeople     int              `json:"base_people"`
+	CompPeople     int              `json:"comp_people"`
+	People         PeopleCategories `json:"people,omitempty"`
 }
 
 type FaceMovement struct {
-	FaceID                string `json:"face_id"`
-	SourceClusterKey      string `json:"source_cluster_key,omitempty"`
-	DestinationClusterKey string `json:"destination_cluster_key,omitempty"`
-	SourceSize            int    `json:"source_size"`
-	DestinationSize       int    `json:"destination_size"`
-	Classification        string `json:"classification"`
+	FaceID                string     `json:"face_id"`
+	SourceClusterKey      string     `json:"source_cluster_key,omitempty"`
+	DestinationClusterKey string     `json:"destination_cluster_key,omitempty"`
+	SourceSize            int        `json:"source_size"`
+	DestinationSize       int        `json:"destination_size"`
+	Classification        string     `json:"classification"`
+	Person                PersonPair `json:"person"`
 }
 
 type ProposedPersonChange struct {
-	BaseClusterKey      string `json:"base_cluster_key"`
-	CandidateClusterKey string `json:"candidate_cluster_key"`
-	BasePersonID        string `json:"base_person_id,omitempty"`
-	CandidatePersonID   string `json:"candidate_person_id,omitempty"`
-	Intersection        int    `json:"intersection"`
+	BaseClusterKey string           `json:"base_cluster_key"`
+	CompClusterKey string           `json:"comp_cluster_key"`
+	BasePersonID   string           `json:"base_person_id,omitempty"`
+	CompPersonID   string           `json:"comp_person_id,omitempty"`
+	Faces          int              `json:"faces"`
+	BasePersonName string           `json:"base_person_name,omitempty"`
+	CompPersonName string           `json:"comp_person_name,omitempty"`
+	People         PeopleCategories `json:"people,omitempty"`
 }
 
 type Comparison struct {
@@ -44,6 +81,12 @@ type Comparison struct {
 	FacesOnlyInCandidate             int                     `json:"faces_only_in_candidate"`
 	BaseClusters                     int                     `json:"base_clusters"`
 	CandidateClusters                int                     `json:"candidate_clusters"`
+	SameClusters                     int                     `json:"same_clusters"`
+	NewClusters                      int                     `json:"new_clusters"`
+	NotUsedClusters                  int                     `json:"not_used_clusters"`
+	ClustersSame                     int                     `json:"clusters_same"`
+	ClustersOut                      int                     `json:"clusters_out"`
+	ClustersIn                       int                     `json:"clusters_in"`
 	BaseSingletons                   int                     `json:"base_singletons"`
 	CandidateSingletons              int                     `json:"candidate_singletons"`
 	BaseMultiFaceClusters            int                     `json:"base_multi_face_clusters"`
@@ -62,6 +105,8 @@ type Comparison struct {
 	CandidateProposedPersonClusters  int                     `json:"candidate_proposed_person_clusters"`
 	BaseAssignmentEvents             int                     `json:"base_assignment_events"`
 	CandidateAssignmentEvents        int                     `json:"candidate_assignment_events"`
+	BaseAssignmentStats              AssignmentStats         `json:"base_assignment_stats"`
+	CandidateAssignmentStats         AssignmentStats         `json:"candidate_assignment_stats"`
 	ClusterOverlaps                  []ClusterOverlap        `json:"cluster_overlaps"`
 	ProposedPersonChanges            []ProposedPersonChange  `json:"proposed_person_changes"`
 	Splits                           int                     `json:"splits"`
@@ -71,6 +116,71 @@ type Comparison struct {
 	NewlyClusteredFaces              int                     `json:"newly_clustered_faces"`
 	NoLongerClusteredFaces           int                     `json:"no_longer_clustered_faces"`
 	Movements                        []FaceMovement          `json:"face_movements"`
+}
+
+func (c Comparison) MarshalJSON() ([]byte, error) {
+	type runPair struct {
+		Base clusteringComparisonRun `json:"base"`
+		Comp clusteringComparisonRun `json:"comp"`
+	}
+	type runComparison struct {
+		Faces                   int             `json:"faces"`
+		FacesOnlyIn             int             `json:"faces_only_in"`
+		Clusters                int             `json:"clusters"`
+		Singletons              int             `json:"singletons"`
+		MultiFaceClusters       int             `json:"multi_face_clusters"`
+		MixedClusters           int             `json:"mixed_clusters"`
+		ClusterSizeDistribution map[int]int     `json:"cluster_size_distribution"`
+		AveragePurity           float64         `json:"average_purity"`
+		AverageConsistency      float64         `json:"average_consistency"`
+		AverageConnectivity     float64         `json:"average_connectivity"`
+		ProposedPersonClusters  int             `json:"proposed_person_clusters"`
+		Assignments             int             `json:"assignments"`
+		AssignmentStats         AssignmentStats `json:"assignment_stats"`
+	}
+	type overview struct {
+		TotalFaces        int `json:"total_faces"`
+		CommonFaces       int `json:"common_faces"`
+		UnchangedFaces    int `json:"unchanged_faces"`
+		MovedFaces        int `json:"moved_faces"`
+		NewlyClustered    int `json:"newly_clustered"`
+		NoLongerClustered int `json:"no_longer_clustered"`
+		Splits            int `json:"splits"`
+		Merges            int `json:"merges"`
+		SameClusters      int `json:"same_clusters"`
+		NewClusters       int `json:"new_clusters"`
+		NotUsedClusters   int `json:"not_used_clusters"`
+		ClustersSame      int `json:"clusters_same"`
+		ClustersOut       int `json:"clusters_out"`
+		ClustersIn        int `json:"clusters_in"`
+	}
+	return json.Marshal(struct {
+		Runs       runPair  `json:"runs"`
+		Warnings   []string `json:"compatibility_warnings"`
+		Overview   overview `json:"overview"`
+		Comparison struct {
+			Base runComparison `json:"base"`
+			Comp runComparison `json:"comp"`
+		} `json:"comparison"`
+		SizeDistribution struct {
+			Base map[int]int `json:"base"`
+			Comp map[int]int `json:"comp"`
+		} `json:"size_distribution"`
+		ClusterOverlaps       []ClusterOverlap       `json:"cluster_overlaps"`
+		ProposedPersonChanges []ProposedPersonChange `json:"proposed_person_changes"`
+		FaceMovements         []FaceMovement         `json:"face_movements"`
+	}{
+		Runs: runPair{Base: c.BaseRun, Comp: c.CandidateRun}, Warnings: c.Warnings,
+		Overview: overview{TotalFaces: c.CommonFaces + c.FacesOnlyInBase + c.FacesOnlyInCandidate, CommonFaces: c.CommonFaces, UnchangedFaces: c.UnchangedFaces, MovedFaces: c.MovedFaces, NewlyClustered: c.NewlyClusteredFaces, NoLongerClustered: c.NoLongerClusteredFaces, Splits: c.Splits, Merges: c.Merges, SameClusters: c.SameClusters, NewClusters: c.NewClusters, NotUsedClusters: c.NotUsedClusters, ClustersSame: c.ClustersSame, ClustersOut: c.ClustersOut, ClustersIn: c.ClustersIn},
+		Comparison: struct {
+			Base runComparison `json:"base"`
+			Comp runComparison `json:"comp"`
+		}{Base: runComparison{Faces: c.InputFaceCounts["base"], FacesOnlyIn: c.FacesOnlyInBase, Clusters: c.BaseClusters, Singletons: c.BaseSingletons, MultiFaceClusters: c.BaseMultiFaceClusters, MixedClusters: c.BaseMixedClusters, ClusterSizeDistribution: c.BaseClusterSizeDistribution, AveragePurity: c.BaseAveragePurity, AverageConsistency: c.BaseAverageConsistency, AverageConnectivity: c.BaseAverageConnectivity, ProposedPersonClusters: c.BaseProposedPersonClusters, Assignments: c.BaseAssignmentEvents, AssignmentStats: c.BaseAssignmentStats}, Comp: runComparison{Faces: c.InputFaceCounts["candidate"], FacesOnlyIn: c.FacesOnlyInCandidate, Clusters: c.CandidateClusters, Singletons: c.CandidateSingletons, MultiFaceClusters: c.CandidateMultiFaceClusters, MixedClusters: c.CandidateMixedClusters, ClusterSizeDistribution: c.CandidateClusterSizeDistribution, AveragePurity: c.CandidateAveragePurity, AverageConsistency: c.CandidateAverageConsistency, AverageConnectivity: c.CandidateAverageConnectivity, ProposedPersonClusters: c.CandidateProposedPersonClusters, Assignments: c.CandidateAssignmentEvents, AssignmentStats: c.CandidateAssignmentStats}},
+		SizeDistribution: struct {
+			Base map[int]int `json:"base"`
+			Comp map[int]int `json:"comp"`
+		}{Base: c.BaseClusterSizeDistribution, Comp: c.CandidateClusterSizeDistribution}, ClusterOverlaps: c.ClusterOverlaps, ProposedPersonChanges: c.ProposedPersonChanges, FaceMovements: c.Movements,
+	})
 }
 
 type clusteringComparisonRun struct {
@@ -89,18 +199,38 @@ type comparisonCluster struct {
 	size                              int
 	mixed                             bool
 	proposedPerson                    string
+	proposedPersonRef                 PersonRef
 	purity, consistency, connectivity float64
+	people                            map[string]personFaces
+}
+
+type personFaces struct {
+	ref   PersonRef
+	faces map[string]struct{}
+}
+
+type faceAssignment struct {
+	person PersonRef
+	state  string
+}
+
+type ComparisonOptions struct {
+	FullList bool
 }
 
 func CompareRuns(ctx context.Context, database *sql.DB, baseID, candidateID string) (Comparison, error) {
+	return CompareRunsWithOptions(ctx, database, baseID, candidateID, ComparisonOptions{})
+}
+
+func CompareRunsWithOptions(ctx context.Context, database *sql.DB, baseID, candidateID string, options ComparisonOptions) (Comparison, error) {
 	// Historical metrics intentionally read only clustering_runs, clusters,
 	// memberships, and run-linked assignment events. Current assignment and
 	// disposition projections are not used to retroactively rewrite a run.
-	base, baseClusters, baseInput, err := readComparisonRun(ctx, database, baseID)
+	base, baseClusters, baseInput, baseAssignments, err := readComparisonRun(ctx, database, baseID)
 	if err != nil {
 		return Comparison{}, err
 	}
-	candidate, candidateClusters, candidateInput, err := readComparisonRun(ctx, database, candidateID)
+	candidate, candidateClusters, candidateInput, candidateAssignments, err := readComparisonRun(ctx, database, candidateID)
 	if err != nil {
 		return Comparison{}, err
 	}
@@ -113,6 +243,8 @@ func CompareRuns(ctx context.Context, database *sql.DB, baseID, candidateID stri
 	if err != nil {
 		return Comparison{}, err
 	}
+	result.BaseAssignmentStats = assignmentStats(baseClusters, baseAssignments)
+	result.CandidateAssignmentStats = assignmentStats(candidateClusters, candidateAssignments)
 	baseSet, candidateSet := setOf(baseInput), setOf(candidateInput)
 	for face := range baseSet {
 		if _, ok := candidateSet[face]; ok {
@@ -198,17 +330,88 @@ func CompareRuns(ctx context.Context, database *sql.DB, baseID, candidateID stri
 				continue
 			}
 			union := left.size + right.size - intersection
-			result.ClusterOverlaps = append(result.ClusterOverlaps, ClusterOverlap{left.key, right.key, intersection, float64(intersection) / float64(union), left.size, right.size})
+			people := comparePeople(left, right, baseSet, candidateSet)
+			overlap := ClusterOverlap{BaseClusterKey: left.key, CompClusterKey: right.key, Faces: intersection, Jaccard: float64(intersection) / float64(union), BaseFaces: left.size, CompFaces: right.size, BasePeople: len(left.people), CompPeople: len(right.people), People: people}
+			if options.FullList || !sameFaceSet(left, right, baseSet, candidateSet) {
+				result.ClusterOverlaps = append(result.ClusterOverlaps, overlap)
+			}
 			if left.proposedPerson != right.proposedPerson {
-				result.ProposedPersonChanges = append(result.ProposedPersonChanges, ProposedPersonChange{left.key, right.key, left.proposedPerson, right.proposedPerson, intersection})
+				result.ProposedPersonChanges = append(result.ProposedPersonChanges, ProposedPersonChange{BaseClusterKey: left.key, CompClusterKey: right.key, BasePersonID: left.proposedPerson, CompPersonID: right.proposedPerson, BasePersonName: left.proposedPersonRef.Name, CompPersonName: right.proposedPersonRef.Name, Faces: intersection, People: people})
 			}
 		}
 	}
+	for _, left := range baseClusters {
+		used := false
+		out := false
+		for _, right := range candidateClusters {
+			faces := overlap(left, right, baseSet, candidateSet)
+			if faces > 0 {
+				used = true
+				if faces < left.size {
+					out = true
+				}
+			}
+		}
+		if used {
+			result.SameClusters++
+		}
+		if out {
+			result.ClustersOut++
+		}
+		if !used {
+			result.NotUsedClusters++
+		}
+	}
+	for _, right := range candidateClusters {
+		used := false
+		in := false
+		for _, left := range baseClusters {
+			faces := overlap(left, right, baseSet, candidateSet)
+			if faces > 0 {
+				used = true
+				if faces < right.size {
+					in = true
+				}
+			}
+		}
+		if !used {
+			result.NewClusters++
+		}
+		if in {
+			result.ClustersIn++
+		}
+	}
+	for _, left := range baseClusters {
+		for _, right := range candidateClusters {
+			if overlap(left, right, baseSet, candidateSet) > 0 && sameFaceSet(left, right, baseSet, candidateSet) {
+				result.ClustersSame++
+			}
+		}
+	}
+	sort.Slice(result.ClusterOverlaps, func(i, j int) bool {
+		left, right := result.ClusterOverlaps[i], result.ClusterOverlaps[j]
+		if left.BaseClusterKey != right.BaseClusterKey {
+			return left.BaseClusterKey < right.BaseClusterKey
+		}
+		if left.BaseFaces != right.BaseFaces {
+			return left.BaseFaces < right.BaseFaces
+		}
+		if left.CompFaces != right.CompFaces {
+			return left.CompFaces < right.CompFaces
+		}
+		if left.BasePeople != right.BasePeople {
+			return left.BasePeople < right.BasePeople
+		}
+		if left.CompPeople != right.CompPeople {
+			return left.CompPeople < right.CompPeople
+		}
+		return left.CompClusterKey < right.CompClusterKey
+	})
 	for face := range baseSet {
 		if _, ok := candidateSet[face]; !ok {
 			result.NoLongerClusteredFaces++
 			if cluster, exists := baseByFace[face]; exists {
-				result.Movements = append(result.Movements, FaceMovement{face, cluster.key, "", cluster.size, 0, "no-longer-clustered"})
+				result.Movements = append(result.Movements, makeMovement(face, &cluster, nil, baseAssignments, candidateAssignments, "no-longer-clustered"))
 			}
 			continue
 		}
@@ -216,10 +419,10 @@ func CompareRuns(ctx context.Context, database *sql.DB, baseID, candidateID stri
 		right, rok := candidateByFace[face]
 		if !lok || !rok {
 			if lok {
-				result.Movements = append(result.Movements, FaceMovement{face, left.key, "", left.size, 0, "no-longer-clustered"})
+				result.Movements = append(result.Movements, makeMovement(face, &left, nil, baseAssignments, candidateAssignments, "no-longer-clustered"))
 			}
 			if rok {
-				result.Movements = append(result.Movements, FaceMovement{face, "", right.key, 0, right.size, "newly-clustered"})
+				result.Movements = append(result.Movements, makeMovement(face, nil, &right, baseAssignments, candidateAssignments, "newly-clustered"))
 			}
 			continue
 		}
@@ -230,13 +433,15 @@ func CompareRuns(ctx context.Context, database *sql.DB, baseID, candidateID stri
 		} else {
 			result.UnchangedFaces++
 		}
-		result.Movements = append(result.Movements, FaceMovement{face, left.key, right.key, left.size, right.size, class})
+		if options.FullList || class != "unchanged" {
+			result.Movements = append(result.Movements, makeMovement(face, &left, &right, baseAssignments, candidateAssignments, class))
+		}
 	}
 	for face := range candidateSet {
 		if _, ok := baseSet[face]; !ok {
 			result.NewlyClusteredFaces++
 			if cluster, exists := candidateByFace[face]; exists {
-				result.Movements = append(result.Movements, FaceMovement{face, "", cluster.key, 0, cluster.size, "newly-clustered"})
+				result.Movements = append(result.Movements, makeMovement(face, nil, &cluster, baseAssignments, candidateAssignments, "newly-clustered"))
 			}
 		}
 	}
@@ -263,23 +468,30 @@ func CompareRuns(ctx context.Context, database *sql.DB, baseID, candidateID stri
 		}
 	}
 	sort.Slice(result.Movements, func(i, j int) bool { return result.Movements[i].FaceID < result.Movements[j].FaceID })
+	sort.Slice(result.ProposedPersonChanges, func(i, j int) bool {
+		left, right := result.ProposedPersonChanges[i], result.ProposedPersonChanges[j]
+		if left.BaseClusterKey != right.BaseClusterKey {
+			return left.BaseClusterKey < right.BaseClusterKey
+		}
+		return left.CompClusterKey < right.CompClusterKey
+	})
 	return result, nil
 }
 
-func readComparisonRun(ctx context.Context, db *sql.DB, id string) (clusteringComparisonRun, []comparisonCluster, []string, error) {
+func readComparisonRun(ctx context.Context, db *sql.DB, id string) (clusteringComparisonRun, []comparisonCluster, []string, map[string]faceAssignment, error) {
 	var run clusteringComparisonRun
 	var input string
 	err := db.QueryRowContext(ctx, `SELECT id,status,algorithm,algorithm_version,k,similarity_threshold,neighbor_search_method,candidate_scope,input_face_set_json FROM clustering_runs WHERE id = ?`, id).Scan(&run.ID, &run.Status, &run.Algorithm, &run.AlgorithmVersion, &run.K, &run.SimilarityThreshold, &run.NeighborSearchMethod, &run.CandidateScope, &input)
 	if err != nil {
-		return run, nil, nil, err
+		return run, nil, nil, nil, err
 	}
 	var inputs []string
 	if err := json.Unmarshal([]byte(input), &inputs); err != nil {
-		return run, nil, nil, fmt.Errorf("decode input faces for run %q: %w", id, err)
+		return run, nil, nil, nil, fmt.Errorf("decode input faces for run %q: %w", id, err)
 	}
 	rows, err := db.QueryContext(ctx, `SELECT c.cluster_key,COALESCE(c.proposed_person_id,''),c.is_mixed,COALESCE(c.purity,0),COALESCE(c.consistency,0),COALESCE(c.connectivity,0),COALESCE(cm.face_id,'') FROM clusters c LEFT JOIN cluster_memberships cm ON cm.cluster_id=c.id WHERE c.clustering_run_id=? ORDER BY c.cluster_key,cm.face_id`, id)
 	if err != nil {
-		return run, nil, nil, err
+		return run, nil, nil, nil, err
 	}
 	defer rows.Close()
 	var clusters []comparisonCluster
@@ -288,7 +500,7 @@ func readComparisonRun(ctx context.Context, db *sql.DB, id string) (clusteringCo
 		var mixed int
 		var purity, consistency, connectivity float64
 		if err := rows.Scan(&key, &proposedPerson, &mixed, &purity, &consistency, &connectivity, &face); err != nil {
-			return run, nil, nil, err
+			return run, nil, nil, nil, err
 		}
 		if len(clusters) == 0 || clusters[len(clusters)-1].key != key {
 			clusters = append(clusters, comparisonCluster{key: key, faces: map[string]struct{}{}, mixed: mixed != 0, proposedPerson: proposedPerson, purity: purity, consistency: consistency, connectivity: connectivity})
@@ -298,7 +510,85 @@ func readComparisonRun(ctx context.Context, db *sql.DB, id string) (clusteringCo
 			clusters[len(clusters)-1].size++
 		}
 	}
-	return run, clusters, inputs, rows.Err()
+	if err := rows.Err(); err != nil {
+		return run, nil, nil, nil, err
+	}
+	assignments, err := loadAssignments(ctx, db, id)
+	if err != nil {
+		return run, nil, nil, nil, err
+	}
+	for index := range clusters {
+		cluster := &clusters[index]
+		cluster.people = make(map[string]personFaces)
+		if cluster.proposedPerson != "" {
+			ref, err := loadPersonRef(ctx, db, cluster.proposedPerson)
+			if err != nil {
+				return run, nil, nil, nil, err
+			}
+			faces := make(map[string]struct{}, len(cluster.faces))
+			for face := range cluster.faces {
+				faces[face] = struct{}{}
+			}
+			cluster.people[cluster.proposedPerson] = personFaces{ref: ref, faces: faces}
+			cluster.proposedPersonRef = ref
+		}
+		for face := range cluster.faces {
+			assignment, ok := assignments[face]
+			if !ok || assignment.person.ID == "" {
+				continue
+			}
+			person := cluster.people[assignment.person.ID]
+			if person.faces == nil {
+				person.ref = assignment.person
+				person.faces = map[string]struct{}{}
+			}
+			person.faces[face] = struct{}{}
+			cluster.people[assignment.person.ID] = person
+		}
+	}
+	return run, clusters, inputs, assignments, nil
+}
+
+func loadAssignments(ctx context.Context, db *sql.DB, runID string) (map[string]faceAssignment, error) {
+	rows, err := db.QueryContext(ctx, `SELECT ae.face_id, COALESCE(ae.person_id,''), ae.new_state, COALESCE(NULLIF(p.name,''), '') FROM assignment_events ae LEFT JOIN people p ON p.id = ae.person_id WHERE ae.clustering_run_id = ? ORDER BY ae.face_id, ae.created_at DESC, ae.id DESC`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	assignments := make(map[string]faceAssignment)
+	for rows.Next() {
+		var faceID, personID, state, name string
+		if err := rows.Scan(&faceID, &personID, &state, &name); err != nil {
+			return nil, err
+		}
+		if _, exists := assignments[faceID]; exists {
+			continue
+		}
+		assignments[faceID] = faceAssignment{person: PersonRef{ID: personID, Name: name}, state: state}
+	}
+	return assignments, rows.Err()
+}
+
+func loadPersonRef(ctx context.Context, db *sql.DB, personID string) (PersonRef, error) {
+	var name string
+	err := db.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(name,''), '') FROM people WHERE id = ?`, personID).Scan(&name)
+	if err == sql.ErrNoRows {
+		return PersonRef{ID: personID, Name: shortPersonID(personID)}, nil
+	}
+	if err != nil {
+		return PersonRef{}, err
+	}
+	if name == "" {
+		name = shortPersonID(personID)
+	}
+	return PersonRef{ID: personID, Name: name}, nil
+}
+
+func shortPersonID(id string) string {
+	if len(id) > 8 {
+		return id[len(id)-8:]
+	}
+	return id
 }
 
 func runPersistedCounts(ctx context.Context, db *sql.DB, runID string) (int, int, error) {
@@ -310,6 +600,171 @@ func runPersistedCounts(ctx context.Context, db *sql.DB, runID string) (int, int
 	err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM assignment_events WHERE clustering_run_id = ?`, runID).Scan(&assignments)
 	return proposed, assignments, err
 }
+
+func assignmentStats(clusters []comparisonCluster, assignments map[string]faceAssignment) AssignmentStats {
+	var stats AssignmentStats
+	for _, assignment := range assignments {
+		if assignment.person.ID == "" {
+			continue
+		}
+		stats.AssignedFaces++
+		switch assignment.state {
+		case "provisional":
+			stats.ProvisionalFaces++
+		case "assigned-system":
+			stats.SystemFaces++
+		case "assigned-user":
+			stats.UserFaces++
+		}
+	}
+	for _, cluster := range clusters {
+		all, provisional, system, user := map[string]struct{}{}, map[string]struct{}{}, map[string]struct{}{}, map[string]struct{}{}
+		for face := range cluster.faces {
+			assignment, ok := assignments[face]
+			if !ok || assignment.person.ID == "" {
+				continue
+			}
+			all[assignment.person.ID] = struct{}{}
+			switch assignment.state {
+			case "provisional":
+				provisional[assignment.person.ID] = struct{}{}
+			case "assigned-system":
+				system[assignment.person.ID] = struct{}{}
+			case "assigned-user":
+				user[assignment.person.ID] = struct{}{}
+			}
+		}
+		if len(all) > 1 {
+			stats.MultiPersonClusters++
+		}
+		if len(provisional) > 1 {
+			stats.MultiProvisionalClusters++
+		}
+		if len(system) > 1 {
+			stats.MultiSystemClusters++
+		}
+		if len(user) > 1 {
+			stats.MultiUserClusters++
+		}
+	}
+	return stats
+}
+
+func sameFaceSet(base, comp comparisonCluster, baseSet, compSet map[string]bool) bool {
+	baseFaces, compFaces := map[string]struct{}{}, map[string]struct{}{}
+	for face := range base.faces {
+		if baseSet[face] && compSet[face] {
+			baseFaces[face] = struct{}{}
+		}
+	}
+	for face := range comp.faces {
+		if baseSet[face] && compSet[face] {
+			compFaces[face] = struct{}{}
+		}
+	}
+	if len(baseFaces) != len(compFaces) {
+		return false
+	}
+	for face := range baseFaces {
+		if _, ok := compFaces[face]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func comparePeople(base, comp comparisonCluster, baseSet, compSet map[string]bool) PeopleCategories {
+	result := PeopleCategories{}
+	ids := map[string]struct{}{}
+	for id := range base.people {
+		ids[id] = struct{}{}
+	}
+	for id := range comp.people {
+		ids[id] = struct{}{}
+	}
+	for id := range ids {
+		basePerson, baseOK := base.people[id]
+		compPerson, compOK := comp.people[id]
+		baseFaces, compFaces := map[string]struct{}{}, map[string]struct{}{}
+		if baseOK {
+			for face := range basePerson.faces {
+				if baseSet[face] && compSet[face] {
+					baseFaces[face] = struct{}{}
+				}
+			}
+		}
+		if compOK {
+			for face := range compPerson.faces {
+				if baseSet[face] && compSet[face] {
+					compFaces[face] = struct{}{}
+				}
+			}
+		}
+		name := ""
+		if baseOK {
+			name = basePerson.ref.Name
+		}
+		if name == "" && compOK {
+			name = compPerson.ref.Name
+		}
+		if name == "" {
+			name = shortPersonID(id)
+		}
+		switch {
+		case baseOK && compOK && equalFaceMaps(baseFaces, compFaces):
+			result.Same = append(result.Same, name)
+		case baseOK && compOK && len(compFaces) < len(baseFaces):
+			result.Partial = append(result.Partial, name)
+		case baseOK && compOK && len(compFaces) > len(baseFaces):
+			result.Extra = append(result.Extra, name)
+		case baseOK && compOK:
+			result.Changed = append(result.Changed, name)
+		case baseOK:
+			result.Base = append(result.Base, name)
+		case compOK:
+			result.Comp = append(result.Comp, name)
+		}
+	}
+	sort.Strings(result.Same)
+	sort.Strings(result.Partial)
+	sort.Strings(result.Extra)
+	sort.Strings(result.Changed)
+	sort.Strings(result.Base)
+	sort.Strings(result.Comp)
+	return result
+}
+
+func equalFaceMaps(left, right map[string]struct{}) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for face := range left {
+		if _, ok := right[face]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func makeMovement(face string, base, comp *comparisonCluster, baseAssignments, compAssignments map[string]faceAssignment, classification string) FaceMovement {
+	movement := FaceMovement{FaceID: face, Classification: classification}
+	if base != nil {
+		movement.SourceClusterKey, movement.SourceSize = base.key, base.size
+	}
+	if comp != nil {
+		movement.DestinationClusterKey, movement.DestinationSize = comp.key, comp.size
+	}
+	if assignment, ok := baseAssignments[face]; ok && assignment.person.ID != "" {
+		value := assignment.person
+		movement.Person.Base = &value
+	}
+	if assignment, ok := compAssignments[face]; ok && assignment.person.ID != "" {
+		value := assignment.person
+		movement.Person.Comp = &value
+	}
+	return movement
+}
+
 func setOf(values []string) map[string]bool {
 	result := map[string]bool{}
 	for _, value := range values {

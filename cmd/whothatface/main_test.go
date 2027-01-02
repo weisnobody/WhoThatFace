@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -32,15 +33,15 @@ func TestHelpListsCommandsWithoutOpeningDatabase(t *testing.T) {
 func TestRenderComparisonFormats(t *testing.T) {
 	comparison := clustering.Comparison{
 		CommonFaces: 1, Warnings: []string{"input face sets differ"},
-		ClusterOverlaps:       []clustering.ClusterOverlap{{BaseClusterKey: "a", CandidateClusterKey: "b", Intersection: 1, Jaccard: 1, BaseSize: 1, CandidateSize: 1}},
-		ProposedPersonChanges: []clustering.ProposedPersonChange{{BaseClusterKey: "a", CandidateClusterKey: "b", BasePersonID: "p1", CandidatePersonID: "p2", Intersection: 1}},
+		ClusterOverlaps:       []clustering.ClusterOverlap{{BaseClusterKey: "a", CompClusterKey: "b", Faces: 1, Jaccard: 1, BaseFaces: 1, CompFaces: 1}},
+		ProposedPersonChanges: []clustering.ProposedPersonChange{{BaseClusterKey: "a", CompClusterKey: "b", BasePersonID: "p1", CompPersonID: "p2", Faces: 1}},
 		Movements:             []clustering.FaceMovement{{FaceID: "face-1", SourceClusterKey: "a", DestinationClusterKey: "b", SourceSize: 1, DestinationSize: 1, Classification: "moved"}},
 	}
 	var textOutput bytes.Buffer
 	if err := renderComparison(&textOutput, "text", comparison); err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"Compatibility warnings:", "Cluster overlaps:", "Proposed-person changes:", "Face movement:", "face-1", "input face sets differ"} {
+	for _, value := range []string{"Compatibility warnings:", "Cluster overlaps", "Proposed-person changes", "Face movement", "Stat", "---", "face-1", "input face sets differ"} {
 		if !strings.Contains(textOutput.String(), value) {
 			t.Fatalf("text output missing %q: %s", value, textOutput.String())
 		}
@@ -54,6 +55,28 @@ func TestRenderComparisonFormats(t *testing.T) {
 			t.Fatalf("JSON output missing %q: %s", value, jsonOutput.String())
 		}
 	}
+	var grouped map[string]json.RawMessage
+	if err := json.Unmarshal(jsonOutput.Bytes(), &grouped); err != nil {
+		t.Fatal(err)
+	}
+	var report map[string]json.RawMessage
+	if err := json.Unmarshal(grouped["result"], &report); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"runs", "overview", "comparison", "size_distribution", "cluster_overlaps", "proposed_person_changes", "face_movements"} {
+		if _, ok := report[value]; !ok {
+			t.Fatalf("grouped JSON missing %q: %s", value, jsonOutput.String())
+		}
+	}
+	orderedFields := []string{"\"runs\"", "\"overview\"", "\"comparison\"", "\"size_distribution\"", "\"cluster_overlaps\"", "\"proposed_person_changes\"", "\"face_movements\""}
+	last := -1
+	for _, field := range orderedFields {
+		position := strings.Index(jsonOutput.String(), field)
+		if position <= last {
+			t.Fatalf("JSON field order is incorrect for %s", field)
+		}
+		last = position
+	}
 	var csvOutput bytes.Buffer
 	if err := renderComparison(&csvOutput, "csv", comparison); err != nil {
 		t.Fatal(err)
@@ -62,6 +85,27 @@ func TestRenderComparisonFormats(t *testing.T) {
 		if !strings.Contains(csvOutput.String(), value) {
 			t.Fatalf("CSV output missing %q: %s", value, csvOutput.String())
 		}
+	}
+	parsedCSV, err := csv.NewReader(bytes.NewReader(csvOutput.Bytes())).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, row := range parsedCSV {
+		if len(row) != len(parsedCSV[0]) {
+			t.Fatalf("CSV row %d has %d fields, want %d", index, len(row), len(parsedCSV[0]))
+		}
+	}
+	var markdownOutput bytes.Buffer
+	if err := renderComparison(&markdownOutput, "markdown", comparison); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"# Cluster comparison", "## Overview", "| Stat | Amount |", "## Cluster overlaps"} {
+		if !strings.Contains(markdownOutput.String(), value) {
+			t.Fatalf("Markdown output missing %q: %s", value, markdownOutput.String())
+		}
+	}
+	if displayPerson("123456789", "") != "23456789" || displayPerson("id", "Alice") != "Alice" || displayPerson("", "") != "None" {
+		t.Fatal("person display formatting is incorrect")
 	}
 	var output bytes.Buffer
 	if err := renderComparison(&output, "invalid", comparison); err == nil {
