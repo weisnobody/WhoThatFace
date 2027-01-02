@@ -2682,7 +2682,7 @@ func renderComparisonText(stdout io.Writer, comparison clustering.Comparison) er
 	fmt.Fprintln(stdout, "\nSize Distribution")
 	writeTextTable(stdout, []string{"Faces", "Base", "Comp"}, sizeDistributionRows(comparison), []bool{true, true, true})
 	fmt.Fprintln(stdout, "\nCluster Overlaps:")
-	writeTextTable(stdout, []string{"Base Cluster", "Comp Cluster", "Faces", "Jaccard", "Faces", "Comp", "People", "Comp"}, overlapRows(comparison.ClusterOverlaps), []bool{false, false, true, true, true, true, true, true})
+	writeTextTable(stdout, []string{"Base Cluster", "Comp Cluster", "Faces", "Jaccard", "Faces", "Comp", "People", "Comp", "Result"}, overlapRows(comparison.ClusterOverlaps), []bool{false, false, true, true, true, true, true, true, false})
 	fmt.Fprintln(stdout, "\nProposed-person changes:")
 	writeTextTable(stdout, []string{"Base Cluster", "Comp Cluster", "Person", "Comp", "Faces", "Same", "Partial", "Extra", "Changed", "Base", "Comp"}, proposedChangeRows(comparison.ProposedPersonChanges), []bool{false, false, false, false, true, false, false, false, false, false, false})
 	fmt.Fprintln(stdout, "\nFace movement:")
@@ -2734,7 +2734,7 @@ func writeTextTable(stdout io.Writer, headers []string, rows [][]string, numeric
 func overlapRows(overlaps []clustering.ClusterOverlap) [][]string {
 	rows := make([][]string, 0, len(overlaps))
 	for _, item := range overlaps {
-		rows = append(rows, []string{item.BaseClusterKey, item.CompClusterKey, strconv.Itoa(item.Faces), fmt.Sprintf("%.3f", item.Jaccard), strconv.Itoa(item.BaseFaces), strconv.Itoa(item.CompFaces), strconv.Itoa(item.BasePeople), strconv.Itoa(item.CompPeople)})
+		rows = append(rows, []string{item.BaseClusterKey, item.CompClusterKey, strconv.Itoa(item.Faces), fmt.Sprintf("%.3f", item.Jaccard), strconv.Itoa(item.BaseFaces), strconv.Itoa(item.CompFaces), strconv.Itoa(item.BasePeople), strconv.Itoa(item.CompPeople), item.Result})
 	}
 	return rows
 }
@@ -2773,7 +2773,7 @@ func renderComparisonMarkdown(stdout io.Writer, comparison clustering.Comparison
 	fmt.Fprintln(stdout, "\n## Size Distribution")
 	writeMarkdownTableAligned(stdout, []string{"Faces", "Base", "Comp"}, sizeDistributionRows(comparison), []bool{true, true, true})
 	fmt.Fprintln(stdout, "\n## Cluster Overlaps")
-	writeMarkdownTableAligned(stdout, []string{"Base Cluster", "Comp Cluster", "Faces", "Jaccard", "Faces", "Comp", "People", "Comp"}, overlapRows(comparison.ClusterOverlaps), []bool{false, false, true, true, true, true, true, true})
+	writeMarkdownTableAligned(stdout, []string{"Base Cluster", "Comp Cluster", "Faces", "Jaccard", "Faces", "Comp", "People", "Comp", "Result"}, overlapRows(comparison.ClusterOverlaps), []bool{false, false, true, true, true, true, true, true, false})
 	fmt.Fprintln(stdout, "\n## Proposed-person changes")
 	changeRows := proposedChangeRows(comparison.ProposedPersonChanges)
 	writeMarkdownTableAligned(stdout, []string{"Base Cluster", "Comp Cluster", "Person", "Comp", "Faces", "Same", "Partial", "Extra", "Changed", "Base", "Comp"}, changeRows, []bool{false, false, false, false, true, false, false, false, false, false, false})
@@ -2783,7 +2783,7 @@ func renderComparisonMarkdown(stdout io.Writer, comparison clustering.Comparison
 }
 
 func overviewRows(comparison clustering.Comparison) [][]string {
-	return [][]string{{"Total faces", strconv.Itoa(comparison.CommonFaces + comparison.FacesOnlyInBase + comparison.FacesOnlyInCandidate)}, {"Common faces", strconv.Itoa(comparison.CommonFaces)}, {"Only in Base", strconv.Itoa(comparison.FacesOnlyInBase)}, {"Only in Comp", strconv.Itoa(comparison.FacesOnlyInCandidate)}, {"Unchanged faces", strconv.Itoa(comparison.UnchangedFaces)}, {"Moved faces", strconv.Itoa(comparison.MovedFaces)}, {"Newly clustered", strconv.Itoa(comparison.NewlyClusteredFaces)}, {"No longer clustered", strconv.Itoa(comparison.NoLongerClusteredFaces)}, {"Splits", strconv.Itoa(comparison.Splits)}, {"Merges", strconv.Itoa(comparison.Merges)}, {"Same clusters", strconv.Itoa(comparison.SameClusters)}, {"New clusters", strconv.Itoa(comparison.NewClusters)}, {"Not used clusters", strconv.Itoa(comparison.NotUsedClusters)}, {"Clusters same", strconv.Itoa(comparison.ClustersSame)}, {"Clusters out", strconv.Itoa(comparison.ClustersOut)}, {"Clusters in", strconv.Itoa(comparison.ClustersIn)}}
+	return [][]string{{"Total faces", strconv.Itoa(comparison.CommonFaces + comparison.FacesOnlyInBase + comparison.FacesOnlyInCandidate)}, {"Common faces", strconv.Itoa(comparison.CommonFaces)}, {"Only in Base", strconv.Itoa(comparison.FacesOnlyInBase)}, {"Only in Comp", strconv.Itoa(comparison.FacesOnlyInCandidate)}, {"Unchanged faces", strconv.Itoa(comparison.UnchangedFaces)}, {"Moved faces", strconv.Itoa(comparison.MovedFaces)}, {"Newly clustered", strconv.Itoa(comparison.NewlyClusteredFaces)}, {"No longer clustered", strconv.Itoa(comparison.NoLongerClusteredFaces)}, {"Splits", strconv.Itoa(comparison.Splits)}, {"Merges", strconv.Itoa(comparison.Merges)}, {"Same clusters", strconv.Itoa(comparison.SameClusters)}, {"New clusters", strconv.Itoa(comparison.NewClusters)}, {"Not used clusters", strconv.Itoa(comparison.NotUsedClusters)}, {"Clusters same", strconv.Itoa(comparison.ClustersSame)}, {"Clusters out", strconv.Itoa(comparison.ClustersOut)}, {"Clusters in", strconv.Itoa(comparison.ClustersIn)}, {"Face change same", strconv.Itoa(comparison.FaceChangeSame)}, {"Face change partial", strconv.Itoa(comparison.FaceChangePartial)}, {"Face change extra", strconv.Itoa(comparison.FaceChangeExtra)}, {"Face change changed", strconv.Itoa(comparison.FaceChangeChanged)}}
 }
 
 func formatPercent(value float64) string { return fmt.Sprintf("%.1f%%", value*100) }
@@ -2858,9 +2858,9 @@ func sizeDistributionRows(comparison clustering.Comparison) [][]string {
 }
 
 func renderComparisonCSV(stdout io.Writer, comparison clustering.Comparison) error {
-	const columns = 29
+	const columns = 32
 	writer := csv.NewWriter(stdout)
-	header := []string{"record_type", "run_role", "metric", "value", "warning", "base_cluster_key", "comp_cluster_key", "faces", "jaccard", "base_faces", "comp_faces", "base_people", "comp_people", "people_same", "people_partial", "people_extra", "people_changed", "people_base", "people_comp", "base_person_id", "base_person_name", "comp_person_id", "comp_person_name", "face_id", "source_cluster_key", "destination_cluster_key", "source_faces", "destination_faces", "classification"}
+	header := []string{"record_type", "run_role", "metric", "value", "warning", "base_cluster_key", "comp_cluster_key", "faces", "jaccard", "base_faces", "comp_faces", "base_people", "comp_people", "people_same", "people_partial", "people_extra", "people_changed", "people_base", "people_comp", "base_person_id", "base_person_name", "comp_person_id", "comp_person_name", "face_id", "source_cluster_key", "destination_cluster_key", "source_faces", "destination_faces", "classification", "result", "base_cluster_id", "comp_cluster_id"}
 	if err := writer.Write(header); err != nil {
 		return err
 	}
@@ -2876,7 +2876,7 @@ func renderComparisonCSV(stdout io.Writer, comparison clustering.Comparison) err
 	}{
 		{"base", "run_id", comparison.BaseRun.ID}, {"base", "status", comparison.BaseRun.Status}, {"base", "algorithm", comparison.BaseRun.Algorithm}, {"base", "algorithm_version", comparison.BaseRun.AlgorithmVersion}, {"base", "k", comparison.BaseRun.K}, {"base", "similarity_threshold", comparison.BaseRun.SimilarityThreshold}, {"base", "neighbor_search_method", comparison.BaseRun.NeighborSearchMethod}, {"base", "candidate_scope", comparison.BaseRun.CandidateScope},
 		{"comp", "run_id", comparison.CandidateRun.ID}, {"comp", "status", comparison.CandidateRun.Status}, {"comp", "algorithm", comparison.CandidateRun.Algorithm}, {"comp", "algorithm_version", comparison.CandidateRun.AlgorithmVersion}, {"comp", "k", comparison.CandidateRun.K}, {"comp", "similarity_threshold", comparison.CandidateRun.SimilarityThreshold}, {"comp", "neighbor_search_method", comparison.CandidateRun.NeighborSearchMethod}, {"comp", "candidate_scope", comparison.CandidateRun.CandidateScope},
-		{"overview", "total_faces", comparison.CommonFaces + comparison.FacesOnlyInBase + comparison.FacesOnlyInCandidate}, {"overview", "common_faces", comparison.CommonFaces}, {"overview", "faces_only_in_base", comparison.FacesOnlyInBase}, {"overview", "faces_only_in_comp", comparison.FacesOnlyInCandidate}, {"overview", "unchanged_faces", comparison.UnchangedFaces}, {"overview", "moved_faces", comparison.MovedFaces}, {"overview", "newly_clustered_faces", comparison.NewlyClusteredFaces}, {"overview", "no_longer_clustered_faces", comparison.NoLongerClusteredFaces}, {"overview", "splits", comparison.Splits}, {"overview", "merges", comparison.Merges}, {"overview", "same_clusters", comparison.SameClusters}, {"overview", "new_clusters", comparison.NewClusters}, {"overview", "not_used_clusters", comparison.NotUsedClusters}, {"overview", "clusters_same", comparison.ClustersSame}, {"overview", "clusters_out", comparison.ClustersOut}, {"overview", "clusters_in", comparison.ClustersIn},
+		{"overview", "total_faces", comparison.CommonFaces + comparison.FacesOnlyInBase + comparison.FacesOnlyInCandidate}, {"overview", "common_faces", comparison.CommonFaces}, {"overview", "faces_only_in_base", comparison.FacesOnlyInBase}, {"overview", "faces_only_in_comp", comparison.FacesOnlyInCandidate}, {"overview", "unchanged_faces", comparison.UnchangedFaces}, {"overview", "moved_faces", comparison.MovedFaces}, {"overview", "newly_clustered_faces", comparison.NewlyClusteredFaces}, {"overview", "no_longer_clustered_faces", comparison.NoLongerClusteredFaces}, {"overview", "splits", comparison.Splits}, {"overview", "merges", comparison.Merges}, {"overview", "same_clusters", comparison.SameClusters}, {"overview", "new_clusters", comparison.NewClusters}, {"overview", "not_used_clusters", comparison.NotUsedClusters}, {"overview", "clusters_same", comparison.ClustersSame}, {"overview", "clusters_out", comparison.ClustersOut}, {"overview", "clusters_in", comparison.ClustersIn}, {"overview", "face_change_same_clusters", comparison.FaceChangeSame}, {"overview", "face_change_partial_clusters", comparison.FaceChangePartial}, {"overview", "face_change_extra_clusters", comparison.FaceChangeExtra}, {"overview", "face_change_changed_clusters", comparison.FaceChangeChanged},
 	} {
 		if err := summary(item.role, item.metric, item.value); err != nil {
 			return err
@@ -2913,12 +2913,12 @@ func renderComparisonCSV(stdout io.Writer, comparison clustering.Comparison) err
 		}
 	}
 	for _, item := range comparison.ClusterOverlaps {
-		if err := row("cluster_overlap", "", "", "", "", item.BaseClusterKey, item.CompClusterKey, strconv.Itoa(item.Faces), fmt.Sprintf("%.6f", item.Jaccard), strconv.Itoa(item.BaseFaces), strconv.Itoa(item.CompFaces), strconv.Itoa(item.BasePeople), strconv.Itoa(item.CompPeople), strings.Join(item.People.Same, ";"), strings.Join(item.People.Partial, ";"), strings.Join(item.People.Extra, ";"), strings.Join(item.People.Changed, ";"), strings.Join(item.People.Base, ";"), strings.Join(item.People.Comp, ";")); err != nil {
+		if err := row("cluster_overlap", "", "", "", "", item.BaseClusterKey, item.CompClusterKey, strconv.Itoa(item.Faces), fmt.Sprintf("%.6f", item.Jaccard), strconv.Itoa(item.BaseFaces), strconv.Itoa(item.CompFaces), strconv.Itoa(item.BasePeople), strconv.Itoa(item.CompPeople), strings.Join(item.People.Same, ";"), strings.Join(item.People.Partial, ";"), strings.Join(item.People.Extra, ";"), strings.Join(item.People.Changed, ";"), strings.Join(item.People.Base, ";"), strings.Join(item.People.Comp, ";"), "", "", "", "", "", "", "", "", "", "", item.Result, item.BaseClusterID, item.CompClusterID); err != nil {
 			return err
 		}
 	}
 	for _, item := range comparison.ProposedPersonChanges {
-		if err := row("proposed_person_change", "", "", "", "", item.BaseClusterKey, item.CompClusterKey, strconv.Itoa(item.Faces), "", "", "", "", "", strings.Join(item.People.Same, ";"), strings.Join(item.People.Partial, ";"), strings.Join(item.People.Extra, ";"), strings.Join(item.People.Changed, ";"), strings.Join(item.People.Base, ";"), strings.Join(item.People.Comp, ";"), item.BasePersonID, item.BasePersonName, item.CompPersonID, item.CompPersonName); err != nil {
+		if err := row("proposed_person_change", "", "", "", "", item.BaseClusterKey, item.CompClusterKey, strconv.Itoa(item.Faces), "", "", "", "", "", strings.Join(item.People.Same, ";"), strings.Join(item.People.Partial, ";"), strings.Join(item.People.Extra, ";"), strings.Join(item.People.Changed, ";"), strings.Join(item.People.Base, ";"), strings.Join(item.People.Comp, ";"), item.BasePersonID, item.BasePersonName, item.CompPersonID, item.CompPersonName, "", "", "", "", "", "", "", item.BaseClusterID, item.CompClusterID); err != nil {
 			return err
 		}
 	}
@@ -2930,7 +2930,7 @@ func renderComparisonCSV(stdout io.Writer, comparison clustering.Comparison) err
 		if item.Person.Comp != nil {
 			compID, compName = item.Person.Comp.ID, item.Person.Comp.Name
 		}
-		if err := row("face_movement", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", baseID, baseName, compID, compName, item.FaceID, item.SourceClusterKey, item.DestinationClusterKey, strconv.Itoa(item.SourceSize), strconv.Itoa(item.DestinationSize), item.Classification); err != nil {
+		if err := row("face_movement", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", baseID, baseName, compID, compName, item.FaceID, item.SourceClusterKey, item.DestinationClusterKey, strconv.Itoa(item.SourceSize), strconv.Itoa(item.DestinationSize), item.Classification, "", item.BaseClusterID, item.CompClusterID); err != nil {
 			return err
 		}
 	}

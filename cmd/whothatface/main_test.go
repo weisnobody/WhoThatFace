@@ -33,7 +33,7 @@ func TestHelpListsCommandsWithoutOpeningDatabase(t *testing.T) {
 func TestRenderComparisonFormats(t *testing.T) {
 	comparison := clustering.Comparison{
 		CommonFaces: 1, Warnings: []string{"input face sets differ"},
-		ClusterOverlaps:       []clustering.ClusterOverlap{{BaseClusterKey: "a", CompClusterKey: "b", Faces: 1, Jaccard: 1, BaseFaces: 1, CompFaces: 1}},
+		ClusterOverlaps:       []clustering.ClusterOverlap{{BaseClusterKey: "a", CompClusterKey: "b", BaseClusterID: "base-id", CompClusterID: "comp-id", Faces: 1, Jaccard: 1, BaseFaces: 1, CompFaces: 1, Result: "changed"}},
 		ProposedPersonChanges: []clustering.ProposedPersonChange{{BaseClusterKey: "a", CompClusterKey: "b", BasePersonID: "p1", CompPersonID: "p2", Faces: 1}},
 		Movements:             []clustering.FaceMovement{{FaceID: "face-1", SourceClusterKey: "a", DestinationClusterKey: "b", SourceSize: 1, DestinationSize: 1, Classification: "moved"}},
 	}
@@ -41,7 +41,7 @@ func TestRenderComparisonFormats(t *testing.T) {
 	if err := renderComparison(&textOutput, "text", comparison); err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"Compatibility warnings:", "Cluster Overlaps", "Proposed-person changes", "Face movement", "Stat", "---", "face-1", "input face sets differ", "  Stat"} {
+	for _, value := range []string{"Compatibility warnings:", "Cluster Overlaps", "Proposed-person changes", "Face movement", "Stat", "---", "face-1", "input face sets differ", "  Stat", "Result"} {
 		if !strings.Contains(textOutput.String(), value) {
 			t.Fatalf("text output missing %q: %s", value, textOutput.String())
 		}
@@ -50,7 +50,7 @@ func TestRenderComparisonFormats(t *testing.T) {
 	if err := renderComparison(&jsonOutput, "json", comparison); err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"cluster_overlaps", "proposed_person_changes", "face_movements", "compatibility_warnings"} {
+	for _, value := range []string{"cluster_overlaps", "proposed_person_changes", "face_movements", "compatibility_warnings", "base_cluster_id", "comp_cluster_id", "result", "changed"} {
 		if !strings.Contains(jsonOutput.String(), `"`+value+`"`) {
 			t.Fatalf("JSON output missing %q: %s", value, jsonOutput.String())
 		}
@@ -72,7 +72,7 @@ func TestRenderComparisonFormats(t *testing.T) {
 	if err := json.Unmarshal(report["overview"], &overview); err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"faces_only_in_base", "faces_only_in_comp"} {
+	for _, value := range []string{"faces_only_in_base", "faces_only_in_comp", "face_change_same_clusters", "face_change_partial_clusters", "face_change_extra_clusters", "face_change_changed_clusters"} {
 		if _, ok := overview[value]; !ok {
 			t.Fatalf("JSON overview missing %q", value)
 		}
@@ -90,7 +90,7 @@ func TestRenderComparisonFormats(t *testing.T) {
 	if err := renderComparison(&csvOutput, "csv", comparison); err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"record_type", "summary", "warning", "cluster_overlap", "proposed_person_change", "face_movement"} {
+	for _, value := range []string{"record_type", "summary", "warning", "cluster_overlap", "proposed_person_change", "face_movement", "base_cluster_id", "comp_cluster_id", "result", "changed"} {
 		if !strings.Contains(csvOutput.String(), value) {
 			t.Fatalf("CSV output missing %q: %s", value, csvOutput.String())
 		}
@@ -102,6 +102,15 @@ func TestRenderComparisonFormats(t *testing.T) {
 	for index, row := range parsedCSV {
 		if len(row) != len(parsedCSV[0]) {
 			t.Fatalf("CSV row %d has %d fields, want %d", index, len(row), len(parsedCSV[0]))
+		}
+	}
+	headerIndex := map[string]int{}
+	for index, name := range parsedCSV[0] {
+		headerIndex[name] = index
+	}
+	for _, row := range parsedCSV[1:] {
+		if row[0] == "cluster_overlap" && (row[headerIndex["base_cluster_id"]] != "base-id" || row[headerIndex["comp_cluster_id"]] != "comp-id" || row[headerIndex["result"]] != "changed") {
+			t.Fatalf("CSV cluster IDs = %v", row)
 		}
 	}
 	var markdownOutput bytes.Buffer
@@ -136,7 +145,7 @@ func TestComparisonLayoutAndSummaryCoverage(t *testing.T) {
 	if err := renderComparison(&textOutput, "text", comparison); err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"  Stat", "Size Distribution\n  Faces", "  Base Cluster  Comp Cluster  Faces  Jaccard  Faces  Comp  People  Comp", "  Base Cluster  Comp Cluster  Person  Comp  Faces  Same  Partial  Extra  Changed  Base  Comp", "  Face  Base Cluster  Comp Cluster  Faces  Comp  Class  Person  Comp"} {
+	for _, value := range []string{"  Stat", "Face change same", "Face change partial", "Face change extra", "Face change changed", "Size Distribution\n  Faces", "  Base Cluster  Comp Cluster  Faces  Jaccard  Faces  Comp  People  Comp  Result", "  Base Cluster  Comp Cluster  Person  Comp  Faces  Same  Partial  Extra  Changed  Base  Comp", "  Face  Base Cluster  Comp Cluster  Faces  Comp  Class  Person  Comp"} {
 		if !strings.Contains(textOutput.String(), value) {
 			t.Fatalf("text output missing %q:\n%s", value, textOutput.String())
 		}

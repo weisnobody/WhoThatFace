@@ -39,6 +39,9 @@ func TestCompareRunsReportsSplitMovementAndProposedPersonChange(t *testing.T) {
 	if comparison.SameClusters != 1 || comparison.NewClusters != 0 || comparison.NotUsedClusters != 0 || comparison.ClustersOut != 1 || comparison.ClustersIn != 0 || comparison.ClustersSame != 0 {
 		t.Fatalf("cluster reuse metrics = %+v", comparison)
 	}
+	if comparison.FaceChangePartial != 2 || comparison.FaceChangeSame != 0 || comparison.FaceChangeExtra != 0 || comparison.FaceChangeChanged != 0 || comparison.ClusterOverlaps[0].Result != "partial" {
+		t.Fatalf("face change results = %+v", comparison)
+	}
 	if len(comparison.ProposedPersonChanges) != 2 {
 		t.Fatalf("proposed changes = %+v", comparison.ProposedPersonChanges)
 	}
@@ -163,6 +166,9 @@ func TestCompareRunsReportsIdenticalMergeSingletonAndFailedStatus(t *testing.T) 
 	if identical.ClustersSame != 1 || len(identical.ClusterOverlaps) != 0 || len(identical.Movements) != 0 {
 		t.Fatalf("default detail filtering = %+v", identical)
 	}
+	if identical.FaceChangeSame != 1 || identical.FaceChangePartial != 0 || identical.FaceChangeExtra != 0 || identical.FaceChangeChanged != 0 {
+		t.Fatalf("identical face change results = %+v", identical)
+	}
 	full, err := CompareRunsWithOptions(context.Background(), database, identicalBase, identicalCandidate, ComparisonOptions{FullList: true})
 	if err != nil {
 		t.Fatal(err)
@@ -184,6 +190,9 @@ func TestCompareRunsReportsIdenticalMergeSingletonAndFailedStatus(t *testing.T) 
 	}
 	if merged.SameClusters != 2 || merged.NewClusters != 0 || merged.NotUsedClusters != 0 || merged.ClustersOut != 0 || merged.ClustersIn != 1 {
 		t.Fatalf("merge reuse metrics = %+v", merged)
+	}
+	if merged.FaceChangeExtra != 2 || merged.ClusterOverlaps[0].Result != "extra" {
+		t.Fatalf("merge face change results = %+v", merged)
 	}
 	if _, err := database.Exec(`UPDATE clustering_runs SET status = 'failed' WHERE id = ?`, mergeCandidate); err != nil {
 		t.Fatal(err)
