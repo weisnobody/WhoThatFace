@@ -141,6 +141,8 @@ func (c Comparison) MarshalJSON() ([]byte, error) {
 	type overview struct {
 		TotalFaces        int `json:"total_faces"`
 		CommonFaces       int `json:"common_faces"`
+		FacesOnlyInBase   int `json:"faces_only_in_base"`
+		FacesOnlyInComp   int `json:"faces_only_in_comp"`
 		UnchangedFaces    int `json:"unchanged_faces"`
 		MovedFaces        int `json:"moved_faces"`
 		NewlyClustered    int `json:"newly_clustered"`
@@ -171,7 +173,7 @@ func (c Comparison) MarshalJSON() ([]byte, error) {
 		FaceMovements         []FaceMovement         `json:"face_movements"`
 	}{
 		Runs: runPair{Base: c.BaseRun, Comp: c.CandidateRun}, Warnings: c.Warnings,
-		Overview: overview{TotalFaces: c.CommonFaces + c.FacesOnlyInBase + c.FacesOnlyInCandidate, CommonFaces: c.CommonFaces, UnchangedFaces: c.UnchangedFaces, MovedFaces: c.MovedFaces, NewlyClustered: c.NewlyClusteredFaces, NoLongerClustered: c.NoLongerClusteredFaces, Splits: c.Splits, Merges: c.Merges, SameClusters: c.SameClusters, NewClusters: c.NewClusters, NotUsedClusters: c.NotUsedClusters, ClustersSame: c.ClustersSame, ClustersOut: c.ClustersOut, ClustersIn: c.ClustersIn},
+		Overview: overview{TotalFaces: c.CommonFaces + c.FacesOnlyInBase + c.FacesOnlyInCandidate, CommonFaces: c.CommonFaces, FacesOnlyInBase: c.FacesOnlyInBase, FacesOnlyInComp: c.FacesOnlyInCandidate, UnchangedFaces: c.UnchangedFaces, MovedFaces: c.MovedFaces, NewlyClustered: c.NewlyClusteredFaces, NoLongerClustered: c.NoLongerClusteredFaces, Splits: c.Splits, Merges: c.Merges, SameClusters: c.SameClusters, NewClusters: c.NewClusters, NotUsedClusters: c.NotUsedClusters, ClustersSame: c.ClustersSame, ClustersOut: c.ClustersOut, ClustersIn: c.ClustersIn},
 		Comparison: struct {
 			Base runComparison `json:"base"`
 			Comp runComparison `json:"comp"`
@@ -332,7 +334,7 @@ func CompareRunsWithOptions(ctx context.Context, database *sql.DB, baseID, candi
 			union := left.size + right.size - intersection
 			people := comparePeople(left, right, baseSet, candidateSet)
 			overlap := ClusterOverlap{BaseClusterKey: left.key, CompClusterKey: right.key, Faces: intersection, Jaccard: float64(intersection) / float64(union), BaseFaces: left.size, CompFaces: right.size, BasePeople: len(left.people), CompPeople: len(right.people), People: people}
-			if options.FullList || !sameFaceSet(left, right, baseSet, candidateSet) {
+			if options.FullList || !sameFaceSet(left, right) {
 				result.ClusterOverlaps = append(result.ClusterOverlaps, overlap)
 			}
 			if left.proposedPerson != right.proposedPerson {
@@ -383,7 +385,7 @@ func CompareRunsWithOptions(ctx context.Context, database *sql.DB, baseID, candi
 	}
 	for _, left := range baseClusters {
 		for _, right := range candidateClusters {
-			if overlap(left, right, baseSet, candidateSet) > 0 && sameFaceSet(left, right, baseSet, candidateSet) {
+			if overlap(left, right, baseSet, candidateSet) > 0 && sameFaceSet(left, right) {
 				result.ClustersSame++
 			}
 		}
@@ -394,16 +396,16 @@ func CompareRunsWithOptions(ctx context.Context, database *sql.DB, baseID, candi
 			return left.BaseClusterKey < right.BaseClusterKey
 		}
 		if left.BaseFaces != right.BaseFaces {
-			return left.BaseFaces < right.BaseFaces
+			return left.BaseFaces > right.BaseFaces
 		}
 		if left.CompFaces != right.CompFaces {
-			return left.CompFaces < right.CompFaces
+			return left.CompFaces > right.CompFaces
 		}
 		if left.BasePeople != right.BasePeople {
-			return left.BasePeople < right.BasePeople
+			return left.BasePeople > right.BasePeople
 		}
 		if left.CompPeople != right.CompPeople {
-			return left.CompPeople < right.CompPeople
+			return left.CompPeople > right.CompPeople
 		}
 		return left.CompClusterKey < right.CompClusterKey
 	})
@@ -650,23 +652,12 @@ func assignmentStats(clusters []comparisonCluster, assignments map[string]faceAs
 	return stats
 }
 
-func sameFaceSet(base, comp comparisonCluster, baseSet, compSet map[string]bool) bool {
-	baseFaces, compFaces := map[string]struct{}{}, map[string]struct{}{}
-	for face := range base.faces {
-		if baseSet[face] && compSet[face] {
-			baseFaces[face] = struct{}{}
-		}
-	}
-	for face := range comp.faces {
-		if baseSet[face] && compSet[face] {
-			compFaces[face] = struct{}{}
-		}
-	}
-	if len(baseFaces) != len(compFaces) {
+func sameFaceSet(base, comp comparisonCluster) bool {
+	if len(base.faces) != len(comp.faces) {
 		return false
 	}
-	for face := range baseFaces {
-		if _, ok := compFaces[face]; !ok {
+	for face := range base.faces {
+		if _, ok := comp.faces[face]; !ok {
 			return false
 		}
 	}

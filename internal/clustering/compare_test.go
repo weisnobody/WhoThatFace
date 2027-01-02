@@ -42,7 +42,7 @@ func TestCompareRunsReportsSplitMovementAndProposedPersonChange(t *testing.T) {
 	if len(comparison.ProposedPersonChanges) != 2 {
 		t.Fatalf("proposed changes = %+v", comparison.ProposedPersonChanges)
 	}
-	if len(comparison.ClusterOverlaps) != 2 || comparison.ClusterOverlaps[0].CompClusterKey != "candidate-b" || comparison.ClusterOverlaps[1].CompClusterKey != "candidate-a" {
+	if len(comparison.ClusterOverlaps) != 2 || comparison.ClusterOverlaps[0].CompClusterKey != "candidate-a" || comparison.ClusterOverlaps[1].CompClusterKey != "candidate-b" {
 		t.Fatalf("overlap sort = %+v", comparison.ClusterOverlaps)
 	}
 	if comparison.BaseAverageConsistency < .79 || comparison.BaseAverageConsistency > .81 {
@@ -80,6 +80,63 @@ func TestCompareRunsReportsInputDifferencesAndMissingRun(t *testing.T) {
 	}
 }
 
+func TestCompareRunsDoesNotTreatPartialInputOverlapAsExactSame(t *testing.T) {
+	database := newProcessorTestDatabase(t)
+	defer database.Close()
+	store := NewRunStore(database)
+	baseID, err := store.CreateRun(context.Background(), DefaultConfig(), "all", []string{"face-a", "face-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PersistResult(context.Background(), baseID, Result{Clusters: []Cluster{{Key: "base", FaceIDs: []string{"face-a", "face-b"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	compID, err := store.CreateRun(context.Background(), DefaultConfig(), "all", []string{"face-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PersistResult(context.Background(), compID, Result{Clusters: []Cluster{{Key: "comp", FaceIDs: []string{"face-a"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	comparison, err := CompareRuns(context.Background(), database, baseID, compID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if comparison.ClustersSame != 0 || len(comparison.ClusterOverlaps) != 1 {
+		t.Fatalf("partial input overlap was treated as exact same: %+v", comparison)
+	}
+}
+
+func TestCompareRunsSortsOverlapsByDescendingFaceCounts(t *testing.T) {
+	database := newProcessorTestDatabase(t)
+	defer database.Close()
+	store := NewRunStore(database)
+	if _, err := database.Exec(`INSERT INTO faces (id, analysis_id, face_index, box_left, box_top, box_right, box_bottom, embedding, embedding_dimension, embedding_dtype, embedding_normalized, created_at) SELECT 'face-c', analysis_id, 1, box_left, box_top, box_right, box_bottom, embedding, embedding_dimension, embedding_dtype, embedding_normalized, CURRENT_TIMESTAMP FROM faces WHERE id = 'face-a'; INSERT INTO faces (id, analysis_id, face_index, box_left, box_top, box_right, box_bottom, embedding, embedding_dimension, embedding_dtype, embedding_normalized, created_at) SELECT 'face-d', analysis_id, 1, box_left, box_top, box_right, box_bottom, embedding, embedding_dimension, embedding_dtype, embedding_normalized, CURRENT_TIMESTAMP FROM faces WHERE id = 'face-b'`); err != nil {
+		t.Fatal(err)
+	}
+	baseID, err := store.CreateRun(context.Background(), DefaultConfig(), "all", []string{"face-a", "face-b", "face-c", "face-d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PersistResult(context.Background(), baseID, Result{Clusters: []Cluster{{Key: "base", FaceIDs: []string{"face-a", "face-b", "face-c"}}, {Key: "base-small", FaceIDs: []string{"face-d"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	compID, err := store.CreateRun(context.Background(), DefaultConfig(), "all", []string{"face-a", "face-b", "face-c", "face-d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PersistResult(context.Background(), compID, Result{Clusters: []Cluster{{Key: "comp-wide", FaceIDs: []string{"face-a", "face-b"}}, {Key: "comp-single", FaceIDs: []string{"face-c"}}, {Key: "comp-same", FaceIDs: []string{"face-d"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	comparison, err := CompareRuns(context.Background(), database, baseID, compID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(comparison.ClusterOverlaps) != 2 || comparison.ClusterOverlaps[0].CompClusterKey != "comp-wide" || comparison.ClusterOverlaps[1].CompClusterKey != "comp-single" {
+		t.Fatalf("overlap order = %+v", comparison.ClusterOverlaps)
+	}
+}
+
 func TestCompareRunsReportsIdenticalMergeSingletonAndFailedStatus(t *testing.T) {
 	database := newProcessorTestDatabase(t)
 	defer database.Close()
@@ -112,6 +169,9 @@ func TestCompareRunsReportsIdenticalMergeSingletonAndFailedStatus(t *testing.T) 
 	}
 	if len(full.ClusterOverlaps) != 1 || len(full.Movements) != 2 {
 		t.Fatalf("full detail output = %+v", full)
+	}
+	if full.Movements[0].Person.Base != nil || full.Movements[0].Person.Comp != nil {
+		t.Fatalf("unlinked historical assignments should remain absent: %+v", full.Movements[0].Person)
 	}
 	mergeBase := makeRun([]Cluster{{Key: "a", FaceIDs: []string{"face-a"}}, {Key: "b", FaceIDs: []string{"face-b"}}})
 	mergeCandidate := makeRun([]Cluster{{Key: "merged", FaceIDs: []string{"face-a", "face-b"}}})
@@ -284,6 +344,21 @@ func TestComparePeopleClassifiesAllCategories(t *testing.T) {
 	}}
 	people := comparePeople(base, comp, baseSet, compSet)
 	if !reflect.DeepEqual(people.Same, []string{"same"}) || !reflect.DeepEqual(people.Partial, []string{"partial"}) || !reflect.DeepEqual(people.Extra, []string{"extra"}) || !reflect.DeepEqual(people.Changed, []string{"changed"}) || !reflect.DeepEqual(people.Base, []string{"base"}) || !reflect.DeepEqual(people.Comp, []string{"comp"}) {
+		t.Fatalf("people categories = %+v", people)
+	}
+}
+
+func TestProposedPersonAndPeopleCategoryRemainDistinct(t *testing.T) {
+	base := comparisonCluster{key: "base", faces: map[string]struct{}{"face-a": {}}, size: 1, proposedPerson: "proposed-base", proposedPersonRef: PersonRef{ID: "proposed-base", Name: "Proposed Base"}, people: map[string]personFaces{
+		"proposed-base": {ref: PersonRef{ID: "proposed-base", Name: "Proposed Base"}, faces: map[string]struct{}{"face-a": {}}},
+		"assigned-base": {ref: PersonRef{ID: "assigned-base", Name: "Assigned Base"}, faces: map[string]struct{}{"face-a": {}}},
+	}}
+	comp := comparisonCluster{key: "comp", faces: map[string]struct{}{"face-a": {}}, size: 1, proposedPerson: "proposed-comp", proposedPersonRef: PersonRef{ID: "proposed-comp", Name: "Proposed Comp"}, people: map[string]personFaces{
+		"proposed-comp": {ref: PersonRef{ID: "proposed-comp", Name: "Proposed Comp"}, faces: map[string]struct{}{"face-a": {}}},
+		"assigned-base": {ref: PersonRef{ID: "assigned-base", Name: "Assigned Base"}, faces: map[string]struct{}{"face-a": {}}},
+	}}
+	people := comparePeople(base, comp, map[string]bool{"face-a": true}, map[string]bool{"face-a": true})
+	if len(people.Same) != 1 || people.Same[0] != "Assigned Base" || len(people.Base) != 1 || people.Base[0] != "Proposed Base" || len(people.Comp) != 1 || people.Comp[0] != "Proposed Comp" {
 		t.Fatalf("people categories = %+v", people)
 	}
 }

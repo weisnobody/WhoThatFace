@@ -41,7 +41,7 @@ func TestRenderComparisonFormats(t *testing.T) {
 	if err := renderComparison(&textOutput, "text", comparison); err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"Compatibility warnings:", "Cluster overlaps", "Proposed-person changes", "Face movement", "Stat", "---", "face-1", "input face sets differ"} {
+	for _, value := range []string{"Compatibility warnings:", "Cluster Overlaps", "Proposed-person changes", "Face movement", "Stat", "---", "face-1", "input face sets differ", "  Stat"} {
 		if !strings.Contains(textOutput.String(), value) {
 			t.Fatalf("text output missing %q: %s", value, textOutput.String())
 		}
@@ -66,6 +66,15 @@ func TestRenderComparisonFormats(t *testing.T) {
 	for _, value := range []string{"runs", "overview", "comparison", "size_distribution", "cluster_overlaps", "proposed_person_changes", "face_movements"} {
 		if _, ok := report[value]; !ok {
 			t.Fatalf("grouped JSON missing %q: %s", value, jsonOutput.String())
+		}
+	}
+	var overview map[string]json.RawMessage
+	if err := json.Unmarshal(report["overview"], &overview); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"faces_only_in_base", "faces_only_in_comp"} {
+		if _, ok := overview[value]; !ok {
+			t.Fatalf("JSON overview missing %q", value)
 		}
 	}
 	orderedFields := []string{"\"runs\"", "\"overview\"", "\"comparison\"", "\"size_distribution\"", "\"cluster_overlaps\"", "\"proposed_person_changes\"", "\"face_movements\""}
@@ -99,7 +108,7 @@ func TestRenderComparisonFormats(t *testing.T) {
 	if err := renderComparison(&markdownOutput, "markdown", comparison); err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"# Cluster comparison", "## Overview", "| Stat | Amount |", "## Cluster overlaps"} {
+	for _, value := range []string{"# Cluster comparison", "## Overview", "| Stat | Amount |", "## Cluster Overlaps", "| Base Cluster | Comp Cluster | Faces | Jaccard | Faces | Comp | People | Comp |"} {
 		if !strings.Contains(markdownOutput.String(), value) {
 			t.Fatalf("Markdown output missing %q: %s", value, markdownOutput.String())
 		}
@@ -110,6 +119,48 @@ func TestRenderComparisonFormats(t *testing.T) {
 	var output bytes.Buffer
 	if err := renderComparison(&output, "invalid", comparison); err == nil {
 		t.Fatal("invalid format succeeded")
+	}
+}
+
+func TestComparisonLayoutAndSummaryCoverage(t *testing.T) {
+	comparison := clustering.Comparison{
+		BaseClusterSizeDistribution:      map[int]int{1: 0, 2: 3},
+		CandidateClusterSizeDistribution: map[int]int{1: 2, 3: 0},
+		InputFaceCounts:                  map[string]int{"base": 3, "candidate": 2},
+	}
+	rows := sizeDistributionRows(comparison)
+	if len(rows) != 3 || rows[0][0] != "1" || rows[0][1] != "" || rows[0][2] != "2" || rows[2][0] != "3" || rows[2][2] != "" {
+		t.Fatalf("size distribution rows = %#v", rows)
+	}
+	var textOutput bytes.Buffer
+	if err := renderComparison(&textOutput, "text", comparison); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"  Stat", "Size Distribution\n  Faces", "  Base Cluster  Comp Cluster  Faces  Jaccard  Faces  Comp  People  Comp", "  Base Cluster  Comp Cluster  Person  Comp  Faces  Same  Partial  Extra  Changed  Base  Comp", "  Face  Base Cluster  Comp Cluster  Faces  Comp  Class  Person  Comp"} {
+		if !strings.Contains(textOutput.String(), value) {
+			t.Fatalf("text output missing %q:\n%s", value, textOutput.String())
+		}
+	}
+	if !strings.Contains(textOutput.String(), "  Total faces               0") {
+		t.Fatalf("numeric text columns are not right-aligned:\n%s", textOutput.String())
+	}
+	var markdownOutput bytes.Buffer
+	if err := renderComparison(&markdownOutput, "markdown", comparison); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"Total faces", "Avg purity", "Multi-user clusters", "Size Distribution", "Cluster Overlaps", "Proposed-person changes", "Face movement"} {
+		if !strings.Contains(textOutput.String(), value) || !strings.Contains(markdownOutput.String(), value) {
+			t.Fatalf("text/Markdown metric parity missing %q", value)
+		}
+	}
+	var csvOutput bytes.Buffer
+	if err := renderComparison(&csvOutput, "csv", comparison); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"average_purity", "average_consistency", "average_connectivity", "multi_provisional_clusters", "cluster_size_1", "comp_cluster_key"} {
+		if !strings.Contains(csvOutput.String(), value) {
+			t.Fatalf("CSV output missing %q:\n%s", value, csvOutput.String())
+		}
 	}
 }
 
