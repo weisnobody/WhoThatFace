@@ -422,6 +422,22 @@ the face-to-face threshold applies when constructing grouping graph edges.
 Grouping uses a k-nearest-neighbor graph with mutual-nearest-neighbor edges in
 the initial implementation. Connected components form the provisional groups.
 
+The configured `clustering_algorithm_version` defaults to `mutual-knn-v1`.
+`mutual-knn-v1` preserves the legacy mutual-kNN behavior;
+`mutual-knn-v2-anchor-safe` rejects mutual edges between faces with conflicting
+known identities. `clustering_k` is an independent setting. Explicit CLI runs
+may override either value with `--algorithm-version` and `--clustering-k`.
+Experimental CLI runs default to `--dry-run`, remain completed candidates, and do not
+create people, assignments, recommendations, or an active run until accepted.
+Use `cluster run accept --run-id ID` to promote one candidate exactly once.
+`cluster compare` compares two completed runs using their stored memberships
+and immutable metadata; input-set differences are reported as warnings rather
+than silently treated as equivalent. JSON is canonical; CSV uses a stable
+`record_type` discriminator for summary, warning, overlap, proposed-person,
+and movement rows. Summary rows use `run_role` values `base`, `candidate`, or
+`comparison`; detailed rows use blank `run_role`. Missing run IDs are errors, while failed, queued, running,
+or cancelled runs compare with explicit status warnings.
+
 ### Subset clustering and active-run invalidation
 
 The MVP currently permits only complete clustering runs over the full eligible

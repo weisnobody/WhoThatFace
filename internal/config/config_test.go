@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/weisnobody/whothatface/internal/clustering"
 )
 
 func TestLoadUsesDefaultsWhenConfigurationDoesNotExist(t *testing.T) {
@@ -29,6 +31,9 @@ func TestLoadUsesDefaultsWhenConfigurationDoesNotExist(t *testing.T) {
 	}
 	if got.NeighborSearchMethod != "exact" {
 		t.Fatalf("NeighborSearchMethod = %q, want exact", got.NeighborSearchMethod)
+	}
+	if got.ClusteringConfig.AlgorithmVersion != clustering.AlgorithmMutualKNNV1 || got.ClusteringConfig.K != 40 {
+		t.Fatalf("clustering defaults = %+v", got.ClusteringConfig)
 	}
 	if got.ServeAddress != defaultServeAddress {
 		t.Fatalf("ServeAddress = %q, want %q", got.ServeAddress, defaultServeAddress)
@@ -109,6 +114,40 @@ func TestLoadOverridesDirectAssignmentSimilarity(t *testing.T) {
 	}
 	if got.RecognitionThresholds.DirectAssignmentSimilarity != 0.85 {
 		t.Fatalf("DirectAssignmentSimilarity = %v, want 0.85", got.RecognitionThresholds.DirectAssignmentSimilarity)
+	}
+}
+
+func TestLoadResolvesClusteringOverrides(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "settings.json")
+	data, err := json.Marshal(File{ClusteringAlgorithmVersion: clustering.AlgorithmMutualKNNV2AnchorSafe, ClusteringK: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ClusteringConfig.AlgorithmVersion != clustering.AlgorithmMutualKNNV2AnchorSafe || got.ClusteringConfig.K != 10 {
+		t.Fatalf("clustering config = %+v", got.ClusteringConfig)
+	}
+}
+
+func TestLoadRejectsInvalidClusteringConfiguration(t *testing.T) {
+	for _, settings := range []File{{ClusteringAlgorithmVersion: "unknown"}, {ClusteringK: -1}} {
+		configPath := filepath.Join(t.TempDir(), "settings.json")
+		data, err := json.Marshal(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(configPath, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(configPath); err == nil {
+			t.Fatalf("Load accepted invalid clustering settings %+v", settings)
+		}
 	}
 }
 

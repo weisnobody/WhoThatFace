@@ -104,6 +104,15 @@ func (s Store) Assign(ctx context.Context, faceID, personID string, state Assign
 	return s.setAssignment(ctx, faceID, personID, state, actor, evidence, "assignment", reason)
 }
 
+// AssignInTx applies an assignment using a caller-owned transaction. The
+// returned audit event must be recorded after the transaction commits.
+func (s Store) AssignInTx(ctx context.Context, tx *sql.Tx, faceID, personID string, state AssignmentState, actor Actor, evidence Evidence, reason string) (Assignment, audit.Event, error) {
+	if err := validateAssignment(state, personID); err != nil {
+		return Assignment{}, audit.Event{}, err
+	}
+	return s.setAssignmentInTx(ctx, tx, faceID, personID, state, actor, evidence, "assignment", reason)
+}
+
 // AssignMany changes multiple current face states in one transaction. Audit
 // events are recorded only after all projections and assignment events commit.
 func (s Store) AssignMany(ctx context.Context, faceIDs []string, personID string, state AssignmentState, actor Actor, evidence Evidence, reason string) ([]Assignment, error) {

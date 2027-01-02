@@ -285,7 +285,7 @@ var commandHelp = map[string]helpTopic{
 	"worker":     {Usage: "whothatface worker", Description: "Run the background worker loop for queued analysis and recognition jobs."},
 	"people":     {Usage: "whothatface people <get|list|create|representative> [options]", Description: "Inspect, list, or create people records and representative images.", Options: "get: --person-id; list: --limit N --page N; create: --name NAME [--provisional]; representative: --person-id ID [--face-id ID|--clear] --yes"},
 	"face":       {Usage: "whothatface face <get|list|candidates|assign|disposition|reference> [options]", Description: "Inspect or change faces, including assignments, possible candidates, dispositions, and reference status.", Options: "get: --face-id; list: --limit N --page N; candidates: --face-id ID; assign: --face-id ID --person-id ID --state STATE; disposition: --face-id ID --disposition VALUE; reference: --face-id ID --person-id ID --reference; changes require --yes"},
-	"cluster":    {Usage: "whothatface cluster <run|get|list|review> [options]", Description: "Run grouping, list or inspect clusters, and review clusters.", Options: "run: [--collection-id ID]; get/review: --cluster-id ID; list: [--run-id ID] --limit N --page N; review changes require --yes"},
+	"cluster":    {Usage: "whothatface cluster <run|compare|get|list|review> [options]", Description: "Run grouping, compare runs, list or inspect clusters, and review clusters.", Options: "run: [--collection-id ID] [--algorithm-version VERSION] [--clustering-k N] [--dry-run]; compare: --base-run-id ID --candidate-run-id ID --format text|markdown|json|csv [--full-list]; get/review: --cluster-id ID; list: [--run-id ID] --limit N --page N; review changes require --yes"},
 	"candidate":  {Usage: "whothatface candidate run <get|list|status> [options]", Description: "Inspect possible face-candidate discovery runs.", Options: "list: --limit N --page N; get/status: --run-id ID"},
 	"search":     {Usage: "whothatface search [options]", Description: "Search photos by person, directory, capture date, and assignment state.", Options: "--person-id ID --directory PATH --from DATE --until DATE [--include-provisional]"},
 	"chart":      {Usage: "whothatface chart [options]", Description: "Create score histograms for faces and clusters in active clustering runs.", Options: "--all; --collection-id ID (repeatable or comma-separated); --format text|markdown|json"},
@@ -2458,16 +2458,59 @@ func clusterRunCommand(ctx context.Context, application *app.App, args []string,
 
 func clusterCommand(ctx context.Context, application *app.App, args []string, jsonOutput bool, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("cluster requires run, get, list, or review")
+		return fmt.Errorf("cluster requires run, compare, get, list, or review")
+	}
+	if args[0] == "compare" {
+		flags := flag.NewFlagSet("cluster compare", flag.ContinueOnError)
+		flags.SetOutput(stderr)
+		baseID := flags.String("base-run-id", "", "base completed run ID")
+		candidateID := flags.String("candidate-run-id", "", "candidate completed run ID")
+		format := flags.String("format", "", "text, markdown, json, or csv")
+		fullList := flags.Bool("full-list", false, "include exact-same overlaps and unchanged movements")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *baseID == "" || *candidateID == "" {
+			return fmt.Errorf("cluster compare requires --base-run-id and --candidate-run-id")
+		}
+		comparison, err := clustering.CompareRunsWithOptions(ctx, application.DB, *baseID, *candidateID, clustering.ComparisonOptions{FullList: *fullList})
+		if err != nil {
+			return err
+		}
+		if *format == "" && jsonOutput {
+			*format = "json"
+		}
+		if *format == "" {
+			*format = "text"
+		}
+		return renderComparison(stdout, *format, comparison)
 	}
 	if args[0] == "run" {
-		if len(args) > 1 && (args[1] == "get" || args[1] == "list" || args[1] == "status") {
+		if len(args) > 1 && (args[1] == "get" || args[1] == "list" || args[1] == "status" || args[1] == "accept") {
+			if args[1] == "accept" {
+				flags := flag.NewFlagSet("cluster run accept", flag.ContinueOnError)
+				flags.SetOutput(stderr)
+				runID := flags.String("run-id", "", "completed candidate run ID")
+				if err := flags.Parse(args[2:]); err != nil {
+					return err
+				}
+				if *runID == "" {
+					return fmt.Errorf("cluster run accept requires --run-id")
+				}
+				if err := clustering.NewProcessor(application.DB, application.Config.ClusteringConfig).Accept(ctx, *runID); err != nil {
+					return err
+				}
+				return writeCommandResult(stdout, jsonOutput, "cluster run accept", map[string]string{"run_id": *runID, "status": "active"})
+			}
 			return clusterRunCommand(ctx, application, args[1:], jsonOutput, stdout, stderr)
 		}
 		flags := flag.NewFlagSet("cluster run", flag.ContinueOnError)
 		flags.SetOutput(stderr)
 		collectionID := flags.String("collection-id", "", "collection ID used for the per-collection search method")
 		scope := flags.String("scope", "all", "clustering scope; only all is currently supported")
+		algorithmVersion := flags.String("algorithm-version", "", "algorithm version override")
+		clusteringK := flags.Int("clustering-k", 0, "k override for this run")
+		dryRun := flags.Bool("dry-run", true, "persist a completed candidate without applying it (default: true)")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -2480,11 +2523,23 @@ func clusterCommand(ctx context.Context, application *app.App, args []string, js
 		if *scope != "all" {
 			return fmt.Errorf("cluster run only supports --scope all until subset invalidation is implemented")
 		}
-		runID, err := clustering.NewProcessor(application.DB, settings).Run(ctx, "all")
+		if *algorithmVersion != "" && *algorithmVersion != clustering.AlgorithmMutualKNNV1 && *algorithmVersion != clustering.AlgorithmMutualKNNV2AnchorSafe {
+			return fmt.Errorf("unsupported clustering algorithm version %q", *algorithmVersion)
+		}
+		kSet := false
+		flags.Visit(func(value *flag.Flag) {
+			if value.Name == "clustering-k" {
+				kSet = true
+			}
+		})
+		if kSet && *clusteringK <= 0 {
+			return fmt.Errorf("clustering-k must be positive")
+		}
+		runID, err := clustering.NewProcessor(application.DB, settings).RunWithOptions(ctx, "all", clustering.RunOptions{AlgorithmVersion: *algorithmVersion, K: *clusteringK, KSet: kSet, DryRun: *dryRun})
 		if err != nil {
 			return err
 		}
-		return writeCommandResult(stdout, jsonOutput, "cluster run", map[string]string{"run_id": runID, "neighbor_search_method": settings.NeighborSearchMethod})
+		return writeCommandResult(stdout, jsonOutput, "cluster run", map[string]any{"run_id": runID, "neighbor_search_method": settings.NeighborSearchMethod, "dry_run": *dryRun})
 	}
 	if args[0] == "list" {
 		flags := flag.NewFlagSet("cluster list", flag.ContinueOnError)
@@ -2594,6 +2649,293 @@ func clusterCommand(ctx context.Context, application *app.App, args []string, js
 		return err
 	}
 	return writeCommandResult(stdout, jsonOutput, "cluster review", map[string]any{"cluster_id": *clusterID, "status": *status, "expected_version": *expectedVersion + 1})
+}
+
+func renderComparison(stdout io.Writer, format string, comparison clustering.Comparison) error {
+	switch format {
+	case "json":
+		return writeJSON(stdout, envelope("cluster compare", comparison))
+	case "markdown":
+		return renderComparisonMarkdown(stdout, comparison)
+	case "csv":
+		return renderComparisonCSV(stdout, comparison)
+	case "text":
+		return renderComparisonText(stdout, comparison)
+	default:
+		return fmt.Errorf("unsupported comparison format %q", format)
+	}
+}
+func renderComparisonText(stdout io.Writer, comparison clustering.Comparison) error {
+	fmt.Fprintf(stdout, "Base run: %s (%s)\nComp run: %s (%s)\n\n", comparison.BaseRun.ID, comparison.BaseRun.Status, comparison.CandidateRun.ID, comparison.CandidateRun.Status)
+	fmt.Fprintln(stdout, "Compatibility warnings:")
+	if len(comparison.Warnings) == 0 {
+		fmt.Fprintln(stdout, "  None")
+	} else {
+		for _, warning := range comparison.Warnings {
+			fmt.Fprintf(stdout, "  - %s\n", warning)
+		}
+	}
+	fmt.Fprintln(stdout, "\nOverview")
+	writeTextTable(stdout, []string{"Stat", "Amount"}, overviewRows(comparison), []bool{false, true})
+	fmt.Fprintln(stdout, "\nComparison")
+	writeTextTable(stdout, []string{"Stat", "Base", "Comp"}, comparisonRows(comparison), []bool{false, true, true})
+	fmt.Fprintln(stdout, "\nSize Distribution")
+	writeTextTable(stdout, []string{"Faces", "Base", "Comp"}, sizeDistributionRows(comparison), []bool{true, true, true})
+	fmt.Fprintln(stdout, "\nCluster Overlaps:")
+	writeTextTable(stdout, []string{"Base Cluster", "Comp Cluster", "Faces", "Jaccard", "Faces", "Comp", "People", "Comp", "Result"}, overlapRows(comparison.ClusterOverlaps), []bool{false, false, true, true, true, true, true, true, false})
+	fmt.Fprintln(stdout, "\nProposed-person changes:")
+	writeTextTable(stdout, []string{"Base Cluster", "Comp Cluster", "Person", "Comp", "Faces", "Same", "Partial", "Extra", "Changed", "Base", "Comp"}, proposedChangeRows(comparison.ProposedPersonChanges), []bool{false, false, false, false, true, false, false, false, false, false, false})
+	fmt.Fprintln(stdout, "\nFace movement:")
+	writeTextTable(stdout, []string{"Face", "Base Cluster", "Comp Cluster", "Faces", "Comp", "Class", "Person", "Comp"}, movementRows(comparison.Movements), []bool{false, false, false, true, true, false, false, false})
+	return nil
+}
+
+func writeTextTable(stdout io.Writer, headers []string, rows [][]string, numeric []bool) {
+	widths := make([]int, len(headers))
+	for i, value := range headers {
+		widths[i] = len(value)
+	}
+	for _, row := range rows {
+		for i, value := range row {
+			if i < len(widths) && len(value) > widths[i] {
+				widths[i] = len(value)
+			}
+		}
+	}
+	writeRow := func(row []string) {
+		fmt.Fprint(stdout, "  ")
+		for i := range headers {
+			if i > 0 {
+				fmt.Fprint(stdout, "  ")
+			}
+			value := ""
+			if i < len(row) {
+				value = row[i]
+			}
+			if i < len(numeric) && numeric[i] {
+				fmt.Fprintf(stdout, "%*s", widths[i], value)
+			} else {
+				fmt.Fprintf(stdout, "%-*s", widths[i], value)
+			}
+		}
+		fmt.Fprintln(stdout)
+	}
+	writeRow(headers)
+	separators := make([]string, len(headers))
+	for i, width := range widths {
+		separators[i] = strings.Repeat("-", width)
+	}
+	writeRow(separators)
+	for _, row := range rows {
+		writeRow(row)
+	}
+}
+
+func overlapRows(overlaps []clustering.ClusterOverlap) [][]string {
+	rows := make([][]string, 0, len(overlaps))
+	for _, item := range overlaps {
+		rows = append(rows, []string{item.BaseClusterKey, item.CompClusterKey, strconv.Itoa(item.Faces), fmt.Sprintf("%.3f", item.Jaccard), strconv.Itoa(item.BaseFaces), strconv.Itoa(item.CompFaces), strconv.Itoa(item.BasePeople), strconv.Itoa(item.CompPeople), item.Result})
+	}
+	return rows
+}
+func displayPerson(id, name string) string {
+	if id == "" {
+		return "None"
+	}
+	if name != "" {
+		return name
+	}
+	if len(id) > 8 {
+		return id[len(id)-8:]
+	}
+	return id
+}
+func personRefText(ref *clustering.PersonRef) string {
+	if ref == nil {
+		return "None"
+	}
+	return displayPerson(ref.ID, ref.Name)
+}
+func renderComparisonMarkdown(stdout io.Writer, comparison clustering.Comparison) error {
+	fmt.Fprint(stdout, "# Cluster comparison\n\n## Overview\n\n")
+	fmt.Fprintf(stdout, "Base run: %s (%s)  \nComp run: %s (%s)\n\n### Compatibility warnings\n\n", comparison.BaseRun.ID, comparison.BaseRun.Status, comparison.CandidateRun.ID, comparison.CandidateRun.Status)
+	if len(comparison.Warnings) == 0 {
+		fmt.Fprintln(stdout, "None")
+	} else {
+		for _, warning := range comparison.Warnings {
+			fmt.Fprintf(stdout, "- %s\n", warning)
+		}
+		fmt.Fprintln(stdout)
+	}
+	writeMarkdownTableAligned(stdout, []string{"Stat", "Amount"}, overviewRows(comparison), []bool{false, true})
+	fmt.Fprintln(stdout, "\n## Comparison")
+	writeMarkdownTableAligned(stdout, []string{"Stat", "Base", "Comp"}, comparisonRows(comparison), []bool{false, true, true})
+	fmt.Fprintln(stdout, "\n## Size Distribution")
+	writeMarkdownTableAligned(stdout, []string{"Faces", "Base", "Comp"}, sizeDistributionRows(comparison), []bool{true, true, true})
+	fmt.Fprintln(stdout, "\n## Cluster Overlaps")
+	writeMarkdownTableAligned(stdout, []string{"Base Cluster", "Comp Cluster", "Faces", "Jaccard", "Faces", "Comp", "People", "Comp", "Result"}, overlapRows(comparison.ClusterOverlaps), []bool{false, false, true, true, true, true, true, true, false})
+	fmt.Fprintln(stdout, "\n## Proposed-person changes")
+	changeRows := proposedChangeRows(comparison.ProposedPersonChanges)
+	writeMarkdownTableAligned(stdout, []string{"Base Cluster", "Comp Cluster", "Person", "Comp", "Faces", "Same", "Partial", "Extra", "Changed", "Base", "Comp"}, changeRows, []bool{false, false, false, false, true, false, false, false, false, false, false})
+	fmt.Fprintln(stdout, "\n## Face movement")
+	writeMarkdownTableAligned(stdout, []string{"Face", "Base Cluster", "Comp Cluster", "Faces", "Comp", "Class", "Person", "Comp"}, movementRows(comparison.Movements), []bool{false, false, false, true, true, false, false, false})
+	return nil
+}
+
+func overviewRows(comparison clustering.Comparison) [][]string {
+	return [][]string{{"Total faces", strconv.Itoa(comparison.CommonFaces + comparison.FacesOnlyInBase + comparison.FacesOnlyInCandidate)}, {"Common faces", strconv.Itoa(comparison.CommonFaces)}, {"Only in Base", strconv.Itoa(comparison.FacesOnlyInBase)}, {"Only in Comp", strconv.Itoa(comparison.FacesOnlyInCandidate)}, {"Unchanged faces", strconv.Itoa(comparison.UnchangedFaces)}, {"Moved faces", strconv.Itoa(comparison.MovedFaces)}, {"Newly clustered", strconv.Itoa(comparison.NewlyClusteredFaces)}, {"No longer clustered", strconv.Itoa(comparison.NoLongerClusteredFaces)}, {"Splits", strconv.Itoa(comparison.Splits)}, {"Merges", strconv.Itoa(comparison.Merges)}, {"Same clusters", strconv.Itoa(comparison.SameClusters)}, {"New clusters", strconv.Itoa(comparison.NewClusters)}, {"Not used clusters", strconv.Itoa(comparison.NotUsedClusters)}, {"Clusters same", strconv.Itoa(comparison.ClustersSame)}, {"Clusters out", strconv.Itoa(comparison.ClustersOut)}, {"Clusters in", strconv.Itoa(comparison.ClustersIn)}, {"Face change same", strconv.Itoa(comparison.FaceChangeSame)}, {"Face change partial", strconv.Itoa(comparison.FaceChangePartial)}, {"Face change extra", strconv.Itoa(comparison.FaceChangeExtra)}, {"Face change changed", strconv.Itoa(comparison.FaceChangeChanged)}}
+}
+
+func formatPercent(value float64) string { return fmt.Sprintf("%.1f%%", value*100) }
+
+func comparisonRows(comparison clustering.Comparison) [][]string {
+	return [][]string{{"Faces", strconv.Itoa(comparison.InputFaceCounts["base"]), strconv.Itoa(comparison.InputFaceCounts["candidate"])}, {"Only In", strconv.Itoa(comparison.FacesOnlyInBase), strconv.Itoa(comparison.FacesOnlyInCandidate)}, {"Clusters", strconv.Itoa(comparison.BaseClusters), strconv.Itoa(comparison.CandidateClusters)}, {"Singletons", strconv.Itoa(comparison.BaseSingletons), strconv.Itoa(comparison.CandidateSingletons)}, {"Multi Face", strconv.Itoa(comparison.BaseMultiFaceClusters), strconv.Itoa(comparison.CandidateMultiFaceClusters)}, {"Mixed clusters", strconv.Itoa(comparison.BaseMixedClusters), strconv.Itoa(comparison.CandidateMixedClusters)}, {"Avg purity", formatPercent(comparison.BaseAveragePurity), formatPercent(comparison.CandidateAveragePurity)}, {"Avg consistency", formatPercent(comparison.BaseAverageConsistency), formatPercent(comparison.CandidateAverageConsistency)}, {"Avg connectivity", formatPercent(comparison.BaseAverageConnectivity), formatPercent(comparison.CandidateAverageConnectivity)}, {"Proposed Clusters", strconv.Itoa(comparison.BaseProposedPersonClusters), strconv.Itoa(comparison.CandidateProposedPersonClusters)}, {"Assignments", strconv.Itoa(comparison.BaseAssignmentEvents), strconv.Itoa(comparison.CandidateAssignmentEvents)}, {"Assigned faces", strconv.Itoa(comparison.BaseAssignmentStats.AssignedFaces), strconv.Itoa(comparison.CandidateAssignmentStats.AssignedFaces)}, {"Provisional faces", strconv.Itoa(comparison.BaseAssignmentStats.ProvisionalFaces), strconv.Itoa(comparison.CandidateAssignmentStats.ProvisionalFaces)}, {"System faces", strconv.Itoa(comparison.BaseAssignmentStats.SystemFaces), strconv.Itoa(comparison.CandidateAssignmentStats.SystemFaces)}, {"User faces", strconv.Itoa(comparison.BaseAssignmentStats.UserFaces), strconv.Itoa(comparison.CandidateAssignmentStats.UserFaces)}, {"Multi-person clusters", strconv.Itoa(comparison.BaseAssignmentStats.MultiPersonClusters), strconv.Itoa(comparison.CandidateAssignmentStats.MultiPersonClusters)}, {"Multi-provisional clusters", strconv.Itoa(comparison.BaseAssignmentStats.MultiProvisionalClusters), strconv.Itoa(comparison.CandidateAssignmentStats.MultiProvisionalClusters)}, {"Multi-system clusters", strconv.Itoa(comparison.BaseAssignmentStats.MultiSystemClusters), strconv.Itoa(comparison.CandidateAssignmentStats.MultiSystemClusters)}, {"Multi-user clusters", strconv.Itoa(comparison.BaseAssignmentStats.MultiUserClusters), strconv.Itoa(comparison.CandidateAssignmentStats.MultiUserClusters)}}
+}
+
+func proposedChangeRows(changes []clustering.ProposedPersonChange) [][]string {
+	rows := make([][]string, 0, len(changes))
+	for _, item := range changes {
+		rows = append(rows, []string{item.BaseClusterKey, item.CompClusterKey, displayPerson(item.BasePersonID, item.BasePersonName), displayPerson(item.CompPersonID, item.CompPersonName), strconv.Itoa(item.Faces), strings.Join(item.People.Same, ";"), strings.Join(item.People.Partial, ";"), strings.Join(item.People.Extra, ";"), strings.Join(item.People.Changed, ";"), strings.Join(item.People.Base, ";"), strings.Join(item.People.Comp, ";")})
+	}
+	return rows
+}
+
+func movementRows(movements []clustering.FaceMovement) [][]string {
+	rows := make([][]string, 0, len(movements))
+	for _, item := range movements {
+		rows = append(rows, []string{item.FaceID, item.SourceClusterKey, item.DestinationClusterKey, strconv.Itoa(item.SourceSize), strconv.Itoa(item.DestinationSize), item.Classification, personRefText(item.Person.Base), personRefText(item.Person.Comp)})
+	}
+	return rows
+}
+
+func writeMarkdownTableAligned(stdout io.Writer, headers []string, rows [][]string, numeric []bool) {
+	values := make([]string, len(headers))
+	for i, header := range headers {
+		values[i] = header
+	}
+	fmt.Fprintln(stdout, "| "+strings.Join(values, " | ")+" |")
+	separators := make([]string, len(headers))
+	for i := range separators {
+		separators[i] = "---"
+		if i < len(numeric) && numeric[i] {
+			separators[i] = "---:"
+		}
+	}
+	fmt.Fprintln(stdout, "| "+strings.Join(separators, " | ")+" |")
+	for _, row := range rows {
+		values = make([]string, len(headers))
+		copy(values, row)
+		fmt.Fprintln(stdout, "| "+strings.Join(values, " | ")+" |")
+	}
+}
+
+func sizeDistributionRows(comparison clustering.Comparison) [][]string {
+	keys := map[int]struct{}{}
+	for key := range comparison.BaseClusterSizeDistribution {
+		keys[key] = struct{}{}
+	}
+	for key := range comparison.CandidateClusterSizeDistribution {
+		keys[key] = struct{}{}
+	}
+	ordered := make([]int, 0, len(keys))
+	for key := range keys {
+		ordered = append(ordered, key)
+	}
+	sort.Ints(ordered)
+	rows := make([][]string, 0, len(ordered))
+	for _, key := range ordered {
+		baseCount, compCount := comparison.BaseClusterSizeDistribution[key], comparison.CandidateClusterSizeDistribution[key]
+		baseValue, compValue := strconv.Itoa(baseCount), strconv.Itoa(compCount)
+		if baseCount == 0 {
+			baseValue = ""
+		}
+		if compCount == 0 {
+			compValue = ""
+		}
+		rows = append(rows, []string{strconv.Itoa(key), baseValue, compValue})
+	}
+	return rows
+}
+
+func renderComparisonCSV(stdout io.Writer, comparison clustering.Comparison) error {
+	const columns = 32
+	writer := csv.NewWriter(stdout)
+	header := []string{"record_type", "run_role", "metric", "value", "warning", "base_cluster_key", "comp_cluster_key", "faces", "jaccard", "base_faces", "comp_faces", "base_people", "comp_people", "people_same", "people_partial", "people_extra", "people_changed", "people_base", "people_comp", "base_person_id", "base_person_name", "comp_person_id", "comp_person_name", "face_id", "source_cluster_key", "destination_cluster_key", "source_faces", "destination_faces", "classification", "result", "base_cluster_id", "comp_cluster_id"}
+	if err := writer.Write(header); err != nil {
+		return err
+	}
+	row := func(values ...string) error {
+		padded := make([]string, columns)
+		copy(padded, values)
+		return writer.Write(padded)
+	}
+	summary := func(role, metric string, value any) error { return row("summary", role, metric, fmt.Sprint(value)) }
+	for _, item := range []struct {
+		role, metric string
+		value        any
+	}{
+		{"base", "run_id", comparison.BaseRun.ID}, {"base", "status", comparison.BaseRun.Status}, {"base", "algorithm", comparison.BaseRun.Algorithm}, {"base", "algorithm_version", comparison.BaseRun.AlgorithmVersion}, {"base", "k", comparison.BaseRun.K}, {"base", "similarity_threshold", comparison.BaseRun.SimilarityThreshold}, {"base", "neighbor_search_method", comparison.BaseRun.NeighborSearchMethod}, {"base", "candidate_scope", comparison.BaseRun.CandidateScope},
+		{"comp", "run_id", comparison.CandidateRun.ID}, {"comp", "status", comparison.CandidateRun.Status}, {"comp", "algorithm", comparison.CandidateRun.Algorithm}, {"comp", "algorithm_version", comparison.CandidateRun.AlgorithmVersion}, {"comp", "k", comparison.CandidateRun.K}, {"comp", "similarity_threshold", comparison.CandidateRun.SimilarityThreshold}, {"comp", "neighbor_search_method", comparison.CandidateRun.NeighborSearchMethod}, {"comp", "candidate_scope", comparison.CandidateRun.CandidateScope},
+		{"overview", "total_faces", comparison.CommonFaces + comparison.FacesOnlyInBase + comparison.FacesOnlyInCandidate}, {"overview", "common_faces", comparison.CommonFaces}, {"overview", "faces_only_in_base", comparison.FacesOnlyInBase}, {"overview", "faces_only_in_comp", comparison.FacesOnlyInCandidate}, {"overview", "unchanged_faces", comparison.UnchangedFaces}, {"overview", "moved_faces", comparison.MovedFaces}, {"overview", "newly_clustered_faces", comparison.NewlyClusteredFaces}, {"overview", "no_longer_clustered_faces", comparison.NoLongerClusteredFaces}, {"overview", "splits", comparison.Splits}, {"overview", "merges", comparison.Merges}, {"overview", "same_clusters", comparison.SameClusters}, {"overview", "new_clusters", comparison.NewClusters}, {"overview", "not_used_clusters", comparison.NotUsedClusters}, {"overview", "clusters_same", comparison.ClustersSame}, {"overview", "clusters_out", comparison.ClustersOut}, {"overview", "clusters_in", comparison.ClustersIn}, {"overview", "face_change_same_clusters", comparison.FaceChangeSame}, {"overview", "face_change_partial_clusters", comparison.FaceChangePartial}, {"overview", "face_change_extra_clusters", comparison.FaceChangeExtra}, {"overview", "face_change_changed_clusters", comparison.FaceChangeChanged},
+	} {
+		if err := summary(item.role, item.metric, item.value); err != nil {
+			return err
+		}
+	}
+	for _, role := range []struct {
+		name string
+		rows [][]string
+	}{{"base", [][]string{{"faces", strconv.Itoa(comparison.InputFaceCounts["base"])}, {"faces_only_in", strconv.Itoa(comparison.FacesOnlyInBase)}, {"clusters", strconv.Itoa(comparison.BaseClusters)}, {"singletons", strconv.Itoa(comparison.BaseSingletons)}, {"multi_face_clusters", strconv.Itoa(comparison.BaseMultiFaceClusters)}, {"mixed_clusters", strconv.Itoa(comparison.BaseMixedClusters)}, {"average_purity", fmt.Sprintf("%.6f", comparison.BaseAveragePurity)}, {"average_consistency", fmt.Sprintf("%.6f", comparison.BaseAverageConsistency)}, {"average_connectivity", fmt.Sprintf("%.6f", comparison.BaseAverageConnectivity)}, {"proposed_person_clusters", strconv.Itoa(comparison.BaseProposedPersonClusters)}, {"assignments", strconv.Itoa(comparison.BaseAssignmentEvents)}, {"assigned_faces", strconv.Itoa(comparison.BaseAssignmentStats.AssignedFaces)}, {"provisional_faces", strconv.Itoa(comparison.BaseAssignmentStats.ProvisionalFaces)}, {"system_faces", strconv.Itoa(comparison.BaseAssignmentStats.SystemFaces)}, {"user_faces", strconv.Itoa(comparison.BaseAssignmentStats.UserFaces)}, {"multi_person_clusters", strconv.Itoa(comparison.BaseAssignmentStats.MultiPersonClusters)}, {"multi_provisional_clusters", strconv.Itoa(comparison.BaseAssignmentStats.MultiProvisionalClusters)}, {"multi_system_clusters", strconv.Itoa(comparison.BaseAssignmentStats.MultiSystemClusters)}, {"multi_user_clusters", strconv.Itoa(comparison.BaseAssignmentStats.MultiUserClusters)}}}, {"comp", [][]string{{"faces", strconv.Itoa(comparison.InputFaceCounts["candidate"])}, {"faces_only_in", strconv.Itoa(comparison.FacesOnlyInCandidate)}, {"clusters", strconv.Itoa(comparison.CandidateClusters)}, {"singletons", strconv.Itoa(comparison.CandidateSingletons)}, {"multi_face_clusters", strconv.Itoa(comparison.CandidateMultiFaceClusters)}, {"mixed_clusters", strconv.Itoa(comparison.CandidateMixedClusters)}, {"average_purity", fmt.Sprintf("%.6f", comparison.CandidateAveragePurity)}, {"average_consistency", fmt.Sprintf("%.6f", comparison.CandidateAverageConsistency)}, {"average_connectivity", fmt.Sprintf("%.6f", comparison.CandidateAverageConnectivity)}, {"proposed_person_clusters", strconv.Itoa(comparison.CandidateProposedPersonClusters)}, {"assignments", strconv.Itoa(comparison.CandidateAssignmentEvents)}, {"assigned_faces", strconv.Itoa(comparison.CandidateAssignmentStats.AssignedFaces)}, {"provisional_faces", strconv.Itoa(comparison.CandidateAssignmentStats.ProvisionalFaces)}, {"system_faces", strconv.Itoa(comparison.CandidateAssignmentStats.SystemFaces)}, {"user_faces", strconv.Itoa(comparison.CandidateAssignmentStats.UserFaces)}, {"multi_person_clusters", strconv.Itoa(comparison.CandidateAssignmentStats.MultiPersonClusters)}, {"multi_provisional_clusters", strconv.Itoa(comparison.CandidateAssignmentStats.MultiProvisionalClusters)}, {"multi_system_clusters", strconv.Itoa(comparison.CandidateAssignmentStats.MultiSystemClusters)}, {"multi_user_clusters", strconv.Itoa(comparison.CandidateAssignmentStats.MultiUserClusters)}}}} {
+		for _, item := range role.rows {
+			if err := summary(role.name, item[0], item[1]); err != nil {
+				return err
+			}
+		}
+	}
+	for _, distribution := range []struct {
+		role   string
+		values map[int]int
+	}{{"base", comparison.BaseClusterSizeDistribution}, {"comp", comparison.CandidateClusterSizeDistribution}} {
+		keys := make([]int, 0, len(distribution.values))
+		for key := range distribution.values {
+			keys = append(keys, key)
+		}
+		sort.Ints(keys)
+		for _, key := range keys {
+			if err := summary(distribution.role, fmt.Sprintf("cluster_size_%d", key), distribution.values[key]); err != nil {
+				return err
+			}
+		}
+	}
+	for _, warning := range comparison.Warnings {
+		if err := row("warning", "", "", "", warning); err != nil {
+			return err
+		}
+	}
+	for _, item := range comparison.ClusterOverlaps {
+		if err := row("cluster_overlap", "", "", "", "", item.BaseClusterKey, item.CompClusterKey, strconv.Itoa(item.Faces), fmt.Sprintf("%.6f", item.Jaccard), strconv.Itoa(item.BaseFaces), strconv.Itoa(item.CompFaces), strconv.Itoa(item.BasePeople), strconv.Itoa(item.CompPeople), strings.Join(item.People.Same, ";"), strings.Join(item.People.Partial, ";"), strings.Join(item.People.Extra, ";"), strings.Join(item.People.Changed, ";"), strings.Join(item.People.Base, ";"), strings.Join(item.People.Comp, ";"), "", "", "", "", "", "", "", "", "", "", item.Result, item.BaseClusterID, item.CompClusterID); err != nil {
+			return err
+		}
+	}
+	for _, item := range comparison.ProposedPersonChanges {
+		if err := row("proposed_person_change", "", "", "", "", item.BaseClusterKey, item.CompClusterKey, strconv.Itoa(item.Faces), "", "", "", "", "", strings.Join(item.People.Same, ";"), strings.Join(item.People.Partial, ";"), strings.Join(item.People.Extra, ";"), strings.Join(item.People.Changed, ";"), strings.Join(item.People.Base, ";"), strings.Join(item.People.Comp, ";"), item.BasePersonID, item.BasePersonName, item.CompPersonID, item.CompPersonName, "", "", "", "", "", "", "", item.BaseClusterID, item.CompClusterID); err != nil {
+			return err
+		}
+	}
+	for _, item := range comparison.Movements {
+		baseID, baseName, compID, compName := "", "", "", ""
+		if item.Person.Base != nil {
+			baseID, baseName = item.Person.Base.ID, item.Person.Base.Name
+		}
+		if item.Person.Comp != nil {
+			compID, compName = item.Person.Comp.ID, item.Person.Comp.Name
+		}
+		if err := row("face_movement", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", baseID, baseName, compID, compName, item.FaceID, item.SourceClusterKey, item.DestinationClusterKey, strconv.Itoa(item.SourceSize), strconv.Itoa(item.DestinationSize), item.Classification, "", item.BaseClusterID, item.CompClusterID); err != nil {
+			return err
+		}
+	}
+	writer.Flush()
+	return writer.Error()
 }
 
 func writeCommandResult(stdout io.Writer, jsonOutput bool, command string, result any) error {
@@ -3240,7 +3582,7 @@ func workerCommand(ctx context.Context, application *app.App, args []string, std
 				return err
 			}
 			_ = jobStore.UpdateProgress(jobContext, job.ID, map[string]any{"phase": "clustering", "items": len(faceIDs), "completed": 0})
-			_, err = clustering.NewProcessor(application.DB, clusteringConfig).Run(jobContext, "all")
+			_, err = runWorkerClustering(jobContext, application.DB, clusteringConfig)
 			if err != nil {
 				return err
 			}
@@ -3253,6 +3595,10 @@ func workerCommand(ctx context.Context, application *app.App, args []string, std
 	}, IdleWait: time.Second}
 	fmt.Fprintln(stdout, "Worker running")
 	return runner.Run(ctx)
+}
+
+func runWorkerClustering(ctx context.Context, database *sql.DB, config clustering.Config) (string, error) {
+	return clustering.NewProcessor(database, config).Run(ctx, "all")
 }
 
 func countSupported(records []media.FileRecord) int {

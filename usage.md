@@ -277,6 +277,9 @@ Clustering can be re run by the worker, or explicitly for an investigation:
 "$APP" --config "$CONFIG" cluster run list
 "$APP" --config "$CONFIG" cluster run get --run-id RUN_ID
 "$APP" --config "$CONFIG" cluster run status --run-id RUN_ID
+"$APP" --config "$CONFIG" cluster run --algorithm-version mutual-knn-v2-anchor-safe --clustering-k 10
+"$APP" --config "$CONFIG" cluster run accept --run-id RUN_ID
+"$APP" --config "$CONFIG" cluster compare --base-run-id BASE_ID --candidate-run-id CANDIDATE_ID --format text
 "$APP" --config "$CONFIG" cluster list
 "$APP" --config "$CONFIG" cluster get --cluster-id CLUSTER_ID
 ```
@@ -284,6 +287,22 @@ Clustering can be re run by the worker, or explicitly for an investigation:
 `cluster run` returns a clustering-run ID. Use the `cluster run` commands to
 inspect that run; it is different from the cluster IDs returned by
 `cluster list --run-id RUN_ID`.
+
+CLI clustering runs are dry-run candidates by default. Use the acceptance
+command to promote a candidate after comparing it with another run. JSON is
+the canonical comparison format. CSV uses a stable `record_type` column with
+`summary`, `warning`, `cluster_overlap`, `proposed_person_change`, and
+`face_movement` rows.
+
+CSV columns are, in order: `record_type`, `run_role`, `metric`, `value`,
+`warning`, `base_cluster_key`, `candidate_cluster_key`, `intersection`,
+`jaccard`, `base_size`, `candidate_size`, `base_person_id`,
+`candidate_person_id`, `face_id`, `source_cluster_key`,
+`destination_cluster_key`, `source_size`, `destination_size`, and
+`classification`. Summary rows populate `run_role`, `metric`, and `value`;
+warning rows populate `warning`; overlap and proposed-person rows populate
+their cluster/person fields; movement rows populate the face and movement
+fields.
 
 ## 7. Administration dashboard
 
