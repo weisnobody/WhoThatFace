@@ -75,3 +75,7 @@ A face can therefore be:
 * moved to another cluster while retaining the same proposed person;
 * both moved and associated with a different proposed person;
 * newly clustered without having a prior proposed identity.
+
+# Misc
+
+* [Jaccard](https://en.wikipedia.org/wiki/Jaccard_index): statistic used for gauging the similarity and diversity of sample sets. It is defined in general taking the ratio of two sizes, the intersection size divided by the union size, also called intersection over union
